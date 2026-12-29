@@ -1,59 +1,74 @@
 #include "gdt.h"
 #include "string.h"
+#include "video.h"
 
 GDT g_gdt[NO_GDT_DESCRIPTORS];
 GDT_PTR g_gdt_ptr;
-TSS g_tss;
+TSS64 g_tss;
 
-void gdt_set_entry(int index, uint32 base, uint32 limit, uint8 access, uint8 gran) {
-    GDT *this = &g_gdt[index];
+/* Dedicated 16 KiB IST1 stack for critical faults (double fault, NMI, MCE).
+ * Lives in .bss inside the kernel image, so it is identity-mapped and writable
+ * before any runtime paging switch. */
+static uint8 g_ist1_stack[GDT_IST1_SIZE] __attribute__((aligned(16)));
 
-    this->segment_limit = limit & 0xFFFF;
-    this->base_low = base & 0xFFFF;
-    this->base_middle = (base >> 16) & 0xFF;
-    this->access = access;
-
-    this->granularity = (limit >> 16) & 0x0F;
-    this->granularity = this->granularity | (gran & 0xF0);
-
-    this->base_high = (base >> 24 & 0xFF);
+/* Build an 8-byte descriptor word. `gran` is the raw granularity byte
+ * (flags nibble in bits 7:4, limit bits 19:16 filled from `limit`). */
+static uint64_t gdt_make_entry(uint64_t base, uint32_t limit, uint8 access, uint8 gran) {
+    return ((uint64_t)(limit & 0xFFFF)) |
+           (((uint64_t)(base & 0xFFFF)) << 16) |
+           (((uint64_t)((base >> 16) & 0xFF)) << 32) |
+           ((uint64_t)access << 40) |
+           (((uint64_t)((limit >> 16) & 0x0F)) << 48) |
+           (((uint64_t)(gran & 0xF0)) << 48) |
+           (((uint64_t)((base >> 24) & 0xFF)) << 56);
 }
 
+void gdt_set_entry(int index, uint64_t base, uint32_t limit, uint8 access, uint8 gran) {
+    if (index < 0 || index >= NO_GDT_DESCRIPTORS) {
+        return;
+    }
+    uint64_t* slot = (uint64_t*)&g_gdt[index];
+    *slot = gdt_make_entry(base, limit, access, gran);
+}
 
-void gdt_init() {
+/* 16-byte TSS64 descriptor: occupies two consecutive 8-byte GDT slots. */
+static void gdt_set_tss(int index, uint64_t base, uint32_t limit) {
+    if (index < 0 || index + 1 >= NO_GDT_DESCRIPTORS) {
+        return;
+    }
+    uint64_t* slots = (uint64_t*)&g_gdt[index];
+    slots[0] = gdt_make_entry(base, limit, 0x89, 0x00);  /* present, 64-bit available TSS */
+    slots[1] = (base >> 32) & 0xFFFFFFFFULL;
+}
+
+void gdt_init(void) {
     g_gdt_ptr.limit = sizeof(g_gdt) - 1;
-    g_gdt_ptr.base_address = (uint32)g_gdt;
+    g_gdt_ptr.base_address = (uint64_t)(uintptr_t)&g_gdt;
 
-    gdt_set_entry(0, 0, 0, 0, 0);               // Null descriptor
-    gdt_set_entry(1, 0, 0xFFFFFFFF, 0x9A, 0xCF);  // Kernel code
-    gdt_set_entry(2, 0, 0xFFFFFFFF, 0x92, 0xCF);  // Kernel data
-    gdt_set_entry(3, 0, 0xFFFFFFFF, 0xFA, 0xCF);  // User code
-    gdt_set_entry(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);  // User data
-    // Entry 5 will be TSS
+    gdt_set_entry(GDT_KERNEL_CS_INDEX, 0, 0xFFFFF, 0x9A, 0xAF);  /* kernel code, L=1, DPL0 */
+    gdt_set_entry(GDT_KERNEL_DS_INDEX, 0, 0xFFFFF, 0x92, 0xCF);  /* kernel data, DPL0 */
+    gdt_set_entry(GDT_USER_DS_INDEX,   0, 0xFFFFF, 0xF2, 0xCF);  /* user data, DPL3 */
+    gdt_set_entry(GDT_USER_CS_INDEX,   0, 0xFFFFF, 0xFA, 0xAF);  /* user code, L=1, DPL3 */
+    /* Slots 5-6 belong to the 16-byte TSS64 descriptor (installed by tss_init). */
 
-    load_gdt((uint32)&g_gdt_ptr);
+    load_gdt(&g_gdt_ptr);
+    debug_print("GDT64: loaded CS=0x08\n");
 }
 
-void tss_init(uint32 kernel_ss, uint32 kernel_esp) {
-    // Clear TSS
-    memset(&g_tss, 0, sizeof(TSS));
-    
-    // Set up TSS
-    g_tss.ss0 = kernel_ss;   // Kernel data segment (0x10)
-    g_tss.esp0 = kernel_esp; // Kernel stack pointer
-    g_tss.cs = 0x08;         // Kernel code segment (RPL=0)
-    g_tss.ss = 0x10;         // Kernel data segment (RPL=0)
-    g_tss.ds = 0x10;
-    g_tss.es = 0x10;
-    g_tss.fs = 0x10;
-    g_tss.gs = 0x10;
-    
-    // Add TSS descriptor to GDT
-    // Access: 0xE9 = Present, Executable, Accessed, 32-bit TSS
-    uint32 base = (uint32)&g_tss;
-    uint32 limit = sizeof(TSS);
-    gdt_set_entry(5, base, limit, 0x89, 0x00);
-    
-    // Load TSS
+void tss_set_rsp0(uint64_t rsp0) {
+    g_tss.rsp0 = rsp0;
+}
+
+void tss_init(uint64_t rsp0) {
+    memset(&g_tss, 0, sizeof(TSS64));
+
+    g_tss.rsp0 = rsp0;
+    g_tss.ist1 = (uint64_t)(uintptr_t)(g_ist1_stack + sizeof(g_ist1_stack));
+    g_tss.iomap_base = sizeof(TSS64);
+
+    gdt_set_tss(GDT_TSS_INDEX, (uint64_t)(uintptr_t)&g_tss, sizeof(TSS64) - 1);
+    debug_print("TSS64: loaded\n");
+
     tss_flush();
+    debug_print("LTR ok\n");
 }

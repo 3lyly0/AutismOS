@@ -1,12 +1,13 @@
+[BITS 64]
 section .text
     global load_gdt
     global detect_v86
     global enter_v86
     global tss_flush
 
+; void load_gdt(const GDT_PTR *gdt_ptr)  -- SysV ABI: pointer in RDI
 load_gdt:
-    mov eax, [esp + 4]
-    lgdt [eax]
+    lgdt [rdi]
 
     mov ax, 0x10
     mov ds, ax
@@ -15,33 +16,29 @@ load_gdt:
     mov gs, ax
     mov ss, ax
 
-    cli
-    mov	eax, cr0
-    or eax, 1
-    mov	cr0, eax
+    ; Reload CS with selector 0x08 via a 64-bit far return.
+    push qword 0x08
+    lea rax, [rel .reload_cs]
+    push rax
+    retfq
 
-    jmp 0x08:far_jump
-far_jump:
+.reload_cs:
     ret
 
+; Load the TSS64 selector (0x28 = GDT index 5, RPL0). The CPU sets the busy bit.
 tss_flush:
-    mov ax, 0x28    ; TSS segment selector (index 5, RPL=0)
+    xor eax, eax
+    mov ax, 0x28
     ltr ax
     ret
 
+; VM86 is not available in Long Mode; keep the legacy helper as a stub.
 detect_v86:
-   smsw    ax
-   and     eax,1
-   ret
-
+    xor eax, eax
+    smsw ax
+    and eax, 1
+    ret
 
 enter_v86:
-   mov ebp, esp
-
-   push dword  [ebp+4]
-   push dword  [ebp+8]
-   pushfd
-   or dword [esp], (1 << 17)
-   push dword [ebp+12]
-   push dword  [ebp+16]
-   iret
+    xor eax, eax
+    ret

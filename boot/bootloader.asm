@@ -5,6 +5,13 @@
 
 [BITS 32]
 
+; Canonical selector layout shared with the runtime GDT64 (kernel/arch/gdt.c).
+KERNEL_CODE_SEL    equ 0x08
+KERNEL_DATA_SEL    equ 0x10
+USER_DATA_SEL      equ 0x18
+USER_CODE_SEL      equ 0x20
+TSS_SEL            equ 0x28
+
 section .multiboot2
     align 8
 mb2_start:
@@ -111,7 +118,7 @@ _start:
     mov cr0, eax
 
     ; Far jump to 64-bit code segment (selector 0x08, L=1).
-    jmp 0x08:long_mode_start
+    jmp KERNEL_CODE_SEL:long_mode_start
 
 [BITS 64]
 long_mode_start:
@@ -119,7 +126,7 @@ long_mode_start:
     lgdt [rel gdt64_desc]
 
     ; Load 64-bit data segments (selector 0x10).
-    mov ax, 0x10
+    mov ax, KERNEL_DATA_SEL
     mov ds, ax
     mov es, ax
     mov fs, ax

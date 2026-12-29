@@ -209,9 +209,9 @@ void kmain(uint64_t magic, void* boot_info) {
     syscall_init();
     usermode_init();
 
-    uint32 stack;
-    asm volatile("mov %%esp, %0" : "=r"(stack));
-    tss_init(0x10, stack);
+    uint64_t stack;
+    asm volatile("mov %%rsp, %0" : "=r"(stack));
+    tss_init(stack);
 
     shm_init();
     input_init();
