@@ -38,7 +38,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/video.o $(BUILD)/graphics.o $(BUILD)/ui.o $(BUILD)/boot_animation.o $(BUILD)/disk.o $(BUILD)/sound.o $(BUILD)/timer.o\
 		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o \
 		$(BUILD)/usb_xhci.o \
-		$(BUILD)/widget.o $(BUILD)/theme.o
+		$(BUILD)/widget.o $(BUILD)/theme.o \
+		$(BUILD)/vfs.o
 
 
 .PHONY: all clean probe64
@@ -195,6 +196,10 @@ $(BUILD)/theme.o : $(DRIVERS)/video/theme.c
 # Storage drivers
 $(BUILD)/disk.o : $(DRIVERS)/storage/disk.c
 	$(CC) $(CC_FLAGS) -c $(DRIVERS)/storage/disk.c -o $(BUILD)/disk.o
+
+# VFS core files
+$(BUILD)/vfs.o : $(KERNEL)/fs/vfs.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/fs/vfs.c -o $(BUILD)/vfs.o
 
 # Audio drivers
 $(BUILD)/sound.o : $(DRIVERS)/audio/sound.c

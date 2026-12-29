@@ -25,6 +25,7 @@
 #include "desktop.h"
 #include "mouse.h"
 #include "mouse_smooth.h"
+#include "vfs.h"
 
 volatile uint64 g_timer_ticks = 0;
 
@@ -250,6 +251,11 @@ void kmain(uint64_t magic, void* boot_info) {
 
     if (using_fb) {
         framebuffer_map_after_paging();
+    }
+
+    vfs_init();
+    if (vfs_selftest() != VFS_OK) {
+        kernel_panic("VFS selftest failed");
     }
 
     /* Draw the boot screen only after the framebuffer (which may live above
