@@ -1,4 +1,5 @@
 #include "input_manager.h"
+#include "graphics.h"
 #include "string.h"
 #include "video.h"
 
@@ -131,7 +132,32 @@ void input_post_event(const input_event_t* event) {
 // Convenience Posting Functions
 // ============================================================================
 
+/* mouse position accumulators for sub-pixel scaling against the fb */
+static sint32 g_mouse_acc_x = 0;
+static sint32 g_mouse_acc_y = 0;
+
 void input_post_mouse_move(sint32 dx, sint32 dy) {
+    /* scale deltas so the on-screen cursor tracks the physical mouse 1:1
+     * at the framebuffer resolution; clamp inside the virtual screen */
+    uint32 fbw = graphics_fb_get_width();
+    uint32 fbh = graphics_fb_get_height();
+    if (fbw == 0) fbw = SCREEN_WIDTH;
+    if (fbh == 0) fbh = SCREEN_HEIGHT;
+
+    g_mouse_acc_x += dx * (sint32)SCREEN_WIDTH;
+    g_mouse_acc_y += dy * (sint32)SCREEN_HEIGHT;
+    dx = g_mouse_acc_x / (sint32)fbw;
+    dy = g_mouse_acc_y / (sint32)fbh;
+    g_mouse_acc_x -= dx * (sint32)fbw;
+    g_mouse_acc_y -= dy * (sint32)fbh;
+
+    g_input.mouse.x += dx;
+    g_input.mouse.y += dy;
+    if (g_input.mouse.x < 0) g_input.mouse.x = 0;
+    if (g_input.mouse.y < 0) g_input.mouse.y = 0;
+    if (g_input.mouse.x > (sint32)SCREEN_WIDTH - 1)  g_input.mouse.x = (sint32)SCREEN_WIDTH - 1;
+    if (g_input.mouse.y > (sint32)SCREEN_HEIGHT - 1) g_input.mouse.y = (sint32)SCREEN_HEIGHT - 1;
+
     input_event_t event = {0};
     event.type = INPUT_EVENT_MOUSE_MOVE;
     event.timestamp = g_input.tick_count;

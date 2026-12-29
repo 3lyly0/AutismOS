@@ -16,5 +16,6 @@
 
 void pic8259_init();
 void pic8259_eoi(uint8 irq);
+uint8_t pic8259_read_isr(uint8_t master);
 
 #endif

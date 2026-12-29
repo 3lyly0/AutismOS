@@ -27,6 +27,14 @@ void pic8259_init() {
 }
 
 
+/* Read the In-Service Register (OCW3): bit 7 = IRQ7/IRQ15 in service.
+ * Used to detect spurious IRQ7/IRQ15 interrupts. */
+uint8_t pic8259_read_isr(uint8_t master) {
+    uint16_t port = master ? PIC1_COMMAND : PIC2_COMMAND;
+    outportb(port, 0x0B);          /* OCW3: next read = ISR */
+    return inportb(port);
+}
+
 void pic8259_eoi(uint8 irq) {
     if(irq >= 0x28)
         outportb(PIC2, PIC_EOI);

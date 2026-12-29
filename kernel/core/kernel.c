@@ -226,6 +226,7 @@ void kmain(uint32 magic, void* boot_info) {
     for (;;) {
         desktop_draw();
         usb_poll();
+        usb_draw_status();
         asm volatile("hlt");
     }
 }

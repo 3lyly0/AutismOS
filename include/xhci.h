@@ -9,5 +9,6 @@
 
 void usb_xhci_init(void);
 void usb_poll(void);
+void usb_draw_status(void);
 
 #endif

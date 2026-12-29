@@ -32,6 +32,10 @@ void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint3
 uint8 graphics_is_framebuffer(void);
 uint32 graphics_fb_get_base(void);
 uint32 graphics_fb_get_size(void);
+uint32 graphics_fb_get_width(void);
+uint32 graphics_fb_get_height(void);
+void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
+                                  uint8 r, uint8 gr, uint8 b, uint32 scale);
 
 // Low-level pixel primitives
 void draw_pixel(sint32 x, sint32 y, uint8 color);

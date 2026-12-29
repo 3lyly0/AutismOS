@@ -29,7 +29,7 @@ mb2_start:
     ; framebuffer tag (type 5): request a linear framebuffer from the firmware
     dw 5, 1                                ; type = 5, flags = 1 (linear preferred)
     dd 20                                  ; tag size (8 header + 12 data)
-    dd 0, 0, 0                             ; width, height, depth = any
+    dd 1280, 800, 32                       ; preferred width, height, depth
 
     ; end tag
     align 8

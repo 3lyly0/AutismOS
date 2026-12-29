@@ -28,10 +28,20 @@
 #include "keyboard.h"
 #include "mouse.h"
 #include "video.h"
+#include "graphics.h"
+
+static void kick_later(uint32 slot, uint32 epid);
+static void kick_flush(void);
 
 #ifndef PAGE_SIZE
 #define PAGE_SIZE 4096
 #endif
+
+/* forward declarations (BIOS handoff runs before the helper definitions) */
+static inline uint32 rd32(volatile uint8* base, uint32 off);
+static inline void wr32(volatile uint8* base, uint32 off, uint32 v);
+static void xhci_debug(const char* s);
+static void xhci_debug_hex(uint32 v);
 
 /* ------------------------------------------------------------------ MMIO */
 static volatile uint8* g_xhci_mmio = 0;      /* mapped BAR0            */
@@ -42,6 +52,63 @@ static uint32 g_xhci_max_slots = 0;
 static uint32 g_xhci_max_ports = 0;
 static uint8  g_xhci_present = 0;
 static uint8  g_xhci_bus, g_xhci_dev, g_xhci_func;
+static uint32 g_ctrl_bars[8];        /* all xHCI controllers found on PCI  */
+static uint32 g_ctrl_count = 0;
+static uint32 g_ctrl_active = 0;     /* 1-based index of the active one    */
+static uint32 g_last_cc = 0;         /* last non-success completion code   */
+static uint32 g_wait_polls = 0;      /* bring-up wait poll counter         */
+
+/* BIOS -> OS handoff: walk xECP, find USBLEGSUP (CapID 1), set the OS
+ * Owned Semaphore, wait for the BIOS Owned bit to clear, and disable the
+ * legacy SMI emulation (USBLEGCTLSTS). Required on real boards (AM4 etc.)
+ * where the BIOS owns the controller until the OS claims it. */
+static void xhci_bios_handoff(volatile uint8* mmio) {
+    uint32 hcc = rd32(mmio, 0x10);
+    uint32 ecp = (hcc >> 16) & 0xFFFF;
+    if (ecp == 0) { xhci_debug("USB: no xECP\n"); return; }
+    volatile uint8* cap = mmio + ecp * 4;
+    uint32 guard = 64;
+    while (guard--) {
+        uint32 id = cap[0] & 0xFF;
+        uint32 next = (cap[0] >> 8) & 0xFF;
+        if (id == 1) {                                   /* USBLEGSUP */
+            volatile uint32* legsup = (volatile uint32*)cap;
+            uint32 v = *legsup;
+            xhci_debug("USB: USBLEGSUP=0x");
+            xhci_debug_hex(v);
+            xhci_debug("\n");
+            if (!(v & (1u << 16))) {                     /* BIOS not owned */
+                *legsup = v | (1u << 24);                /* claim: OS owned */
+                xhci_debug("USB: OS owned set\n");
+                return;
+            }
+            *legsup = v | (1u << 24);                    /* request ownership */
+            /* wait for the BIOS to release it (timeout ~2^28 loop-limited) */
+            uint32 t = 2000000;
+            while (t--) {
+                v = *legsup;
+                if (!(v & (1u << 16))) {
+                    xhci_debug("USB: BIOS released controller\n");
+                    /* disable legacy SMI emulation */
+                    volatile uint32* ctlsts = (volatile uint32*)(cap + 4);
+                    *ctlsts = 0;
+                    return;
+                }
+            }
+            xhci_debug("USB: BIOS handoff timeout, forcing\n");
+            /* force: clear BIOS owned despite the timeout (some SMM
+             * implementations never acknowledge; ports still usually work) */
+            v = *legsup;
+            *legsup = (v & ~(1u << 16)) | (1u << 24);
+            volatile uint32* ctlsts = (volatile uint32*)(cap + 4);
+            *ctlsts = 0;
+            return;
+        }
+        if (next == 0) break;
+        cap = mmio + next * 4;
+    }
+    xhci_debug("USB: USBLEGSUP not found\n");
+}
 
 static inline uint32 rd32(volatile uint8* base, uint32 off) {
     return *(volatile uint32*)(base + off);
@@ -144,6 +211,7 @@ typedef struct usb_dev {
     xfer_ring_t ep0_ring __attribute__((aligned(64)));    /* TR Deq Ptr needs 16B */
     xfer_ring_t epin_ring __attribute__((aligned(64)));
     uint8   epin_outstanding;   /* one interrupt TRB at a time */
+    uint32  wait_polls;         /* reset wait poll counter (dead-port guard) */
 } usb_dev_t;
 
 #define DEV_EMPTY         0
@@ -273,10 +341,7 @@ static void ep0_transfer(usb_dev_t* d, uint32 bmRequestType, uint32 request,
     ring_post(&d->ep0_ring, 0, 0,
               0,
               (TRB_IOC | dir_status | (TRB_TYPE_STATUS << TRB_TYPE_SHIFT)));
-    xhci_debug("USB: doorbell slot=");
-    xhci_debug_hex(d->slot);
-    xhci_debug(" ep=1\n");
-    wr32(g_xhci_db, d->slot * 4, 1);     /* EP0 doorbell */
+    kick_later(d->slot, 1);              /* EP0 doorbell (deferred) */
 }
 
 void usb_hid_report(uint8 slot, uint8* data, uint32 len);
@@ -288,7 +353,7 @@ static void arm_interrupt_ep(usb_dev_t* d) {
               8u,
               (TRB_IOC | (TRB_TYPE_NORMAL << TRB_TYPE_SHIFT)));
     d->epin_outstanding = 1;
-    wr32(g_xhci_db, d->slot * 4, d->ep_in_epid);
+    kick_later(d->slot, d->ep_in_epid);
 }
 
 static void evt_process(void) {
@@ -321,8 +386,7 @@ static void evt_process(void) {
             if (d && d->state == DEV_WAIT_ADDR) {
                 /* Address Device succeeded: read the 9-byte config header */
                 d->state = DEV_WAIT_DESC;
-                xhci_debug("USB: addressed, reading config header\n");
-                ep0_transfer(d, 0x80, 0x06, 0x0200, 0, 9, g_desc_buf[d->slot - 1]);
+                            ep0_transfer(d, 0x80, 0x06, 0x0200, 0, 9, g_desc_buf[d->slot - 1]);
             } else if (d && d->state == DEV_WAIT_SLOT) {
                 d->slot = (uint8)slot;
                 d->state = DEV_WAIT_ADDR;
@@ -480,6 +544,32 @@ next_event:
     }
     wr_rts(XHCI_RTS_ERDP(0), (virt_to_phys(&g_evt_ring[g_evt_dequeue]) & ~0xFu) | 0x8);
     wr_rts(XHCI_RTS_ERDP(0) + 4, 0);
+    kick_flush();
+}
+
+static void kick_later(uint32 slot, uint32 epid);
+static void kick_flush(void);
+
+/* --------------------------- deferred doorbells ------------------------
+ * Ringing a doorbell from inside the event-ring drain re-enters the same
+ * endpoint's kick path in the controller (QEMU asserts on this). All
+ * doorbell writes triggered while draining are deferred to usb_poll(). */
+static struct { uint32 slot; uint32 epid; } g_pending_kicks[16];
+static uint32 g_pending_kick_count = 0;
+
+static void kick_later(uint32 slot, uint32 epid) {
+    if (g_pending_kick_count < 16) {
+        g_pending_kicks[g_pending_kick_count].slot = slot;
+        g_pending_kicks[g_pending_kick_count].epid = epid;
+        g_pending_kick_count++;
+    }
+}
+
+static void kick_flush(void) {
+    for (uint32 i = 0; i < g_pending_kick_count; i++) {
+        wr32(g_xhci_db, g_pending_kicks[i].slot * 4, g_pending_kicks[i].epid);
+    }
+    g_pending_kick_count = 0;
 }
 
 /* --------------------------------------------------- HID report handling */
@@ -574,40 +664,17 @@ void usb_hid_report(uint8 slot, uint8* data, uint32 len) {
         }
         for (uint32 i = 0; i < 8; i++) kbd_prev[i] = data[i];
     } else if (d->is_mouse && len >= 3) {
-        mouse_process_report(data[0] | 0x08, data[1], data[2]);
+        /* USB HID dy is positive-down; the shared pipeline is positive-up */
+        mouse_process_report(data[0] | 0x08, data[1], (uint8)(-(sint8)data[2]));
     }
 }
 
 /* ----------------------------------------------------------- init / poll */
-void usb_xhci_init(void) {
-    uint32 found_bar = 0;
-    for (uint32 bus = 0; bus < 8 && !found_bar; bus++) {
-        for (uint32 dev = 0; dev < 32 && !found_bar; dev++) {
-            uint32 v = pci_read_long((uint8)bus, (uint8)dev, 0, 0x00);
-            if ((v & 0xFFFF) == 0xFFFF) continue;
-            uint32 cls = pci_read_long((uint8)bus, (uint8)dev, 0, 0x08) >> 8;
-            xhci_debug("USB scan: bus=");
-            xhci_debug_hex(bus);
-            xhci_debug(" dev=");
-            xhci_debug_hex(dev);
-            xhci_debug(" class=");
-            xhci_debug_hex(cls);
-            xhci_debug("\n");
-            if ((cls & 0xFFFFFF) != 0x0C0330) continue;
-            uint32 lo = pci_read_long((uint8)bus, (uint8)dev, 0, 0x10);
-            uint32 hi = pci_read_long((uint8)bus, (uint8)dev, 0, 0x14);
-            if (!(lo & 0x1)) {
-                found_bar = (lo & 0xFFFFFFF0) | (hi << 16 << 16);
-                g_xhci_bus = (uint8)bus;
-                g_xhci_dev = (uint8)dev;
-                g_xhci_func = 0;
-            }
-        }
-    }
-    if (!found_bar) {
-        xhci_debug("USB: no xHCI controller found\n");
-        return;
-    }
+/* bring-up for one controller instance (called per PCI device found) */
+static void usb_xhci_init_controller(uint32 found_bar, uint8 bus, uint8 dev, uint8 func) {
+    g_xhci_bus = bus;
+    g_xhci_dev = dev;
+    g_xhci_func = func;
     xhci_debug("USB: xHCI BAR0 = 0x");
     xhci_debug_hex(found_bar);
     xhci_debug("\n");
@@ -624,6 +691,9 @@ void usb_xhci_init(void) {
         asm volatile("invlpg (%0)" : : "r"(page) : "memory");
     }
     g_xhci_mmio = (volatile uint8*)(found_bar & ~0xFFF);
+
+    /* claim the controller from the BIOS before touching anything */
+    xhci_bios_handoff(g_xhci_mmio);
 
     uint32 caplen = g_xhci_mmio[0] & 0xFF;
     g_xhci_ops = g_xhci_mmio + caplen;
@@ -644,11 +714,6 @@ void usb_xhci_init(void) {
     xhci_debug("\n");
     if (g_xhci_max_slots > MAX_SLOTS) g_xhci_max_slots = MAX_SLOTS;
 
-    xhci_debug("USB: slots=");
-    xhci_debug_hex(g_xhci_max_slots);
-    xhci_debug(" ports=");
-    xhci_debug_hex(g_xhci_max_ports);
-    xhci_debug("\n");
 
     uint32 cmd = rd_ops(XHCI_USBCMD);
     wr_ops(XHCI_USBCMD, cmd | XHCI_USBCMD_HCRST);
@@ -703,6 +768,90 @@ void usb_xhci_init(void) {
     g_xhci_present = 1;
 }
 
+void usb_xhci_init(void) {
+    /* scan ALL xHCI class devices (AM4 boards have CPU + chipset ones) */
+    g_ctrl_count = 0;
+    for (uint32 bus = 0; bus < 8; bus++) {
+        for (uint32 dev = 0; dev < 32; dev++) {
+            uint32 v = pci_read_long((uint8)bus, (uint8)dev, 0, 0x00);
+            if ((v & 0xFFFF) == 0xFFFF) continue;
+            uint32 cls = pci_read_long((uint8)bus, (uint8)dev, 0, 0x08) >> 8;
+            if ((cls & 0xFFFFFF) != 0x0C0330) continue;
+            uint32 lo = pci_read_long((uint8)bus, (uint8)dev, 0, 0x10);
+            uint32 hi = pci_read_long((uint8)bus, (uint8)dev, 0, 0x14);
+            if (!(lo & 0x1) && g_ctrl_count < 8) {
+                g_ctrl_bars[g_ctrl_count++] = (lo & 0xFFFFFFF0) | (hi << 16 << 16);
+            }
+        }
+    }
+    if (g_ctrl_count == 0) {
+        xhci_debug("USB: no xHCI controller found\n");
+        return;
+    }
+
+    /* bring up each controller in turn until a HID device is READY */
+    for (uint32 c = 0; c < g_ctrl_count; c++) {
+        g_ctrl_active = c + 1;
+        g_wait_polls = 0;
+        usb_xhci_init_controller(g_ctrl_bars[c], 0, 0, 0);
+        /* bring-up wait: state machine driven by usb_poll() */
+        while (g_wait_polls < 4000) {
+            usb_poll();
+            uint8 ready = 0;
+            for (uint32 i = 0; i < MAX_SLOTS; i++) {
+                if (g_devs[i].state == DEV_READY) ready = 1;
+            }
+            if (ready) break;
+            g_wait_polls++;
+        }
+        uint8 got = 0;
+        for (uint32 i = 0; i < MAX_SLOTS; i++) {
+            if (g_devs[i].state == DEV_READY) got = 1;
+        }
+        if (got) {
+            xhci_debug("USB: controller has READY device(s)\n");
+            return;                     /* keep this controller active */
+        }
+        xhci_debug("USB: no devices on this controller, trying next\n");
+        /* halt this controller and reset our state for the next attempt */
+        wr_ops(XHCI_USBCMD, rd_ops(XHCI_USBCMD) & ~XHCI_USBCMD_RS);
+        g_xhci_present = 0;
+        g_kbd_slot = 0;
+        g_mouse_slot = 0;
+    }
+    xhci_debug("USB: no HID devices on any controller\n");
+    g_ctrl_active = 0;
+}
+
+/* on-screen status line, drawn over the desktop (top-left) */
+void usb_draw_status(void) {
+    if (!g_xhci_mmio) return;
+    char line[128];
+    uint32 pos = 0;
+    const char* prefix = "[xHCI] ctrls=";
+    for (uint32 i = 0; prefix[i]; i++) line[pos++] = prefix[i];
+    line[pos++] = '0' + g_ctrl_count;
+    const char* mid = " active=";
+    for (uint32 i = 0; mid[i]; i++) line[pos++] = mid[i];
+    line[pos++] = '0' + g_ctrl_active;
+    const char* ports = " | ";
+    for (uint32 i = 0; ports[i]; i++) line[pos++] = ports[i];
+    for (uint32 i = 0; i < MAX_SLOTS; i++) {
+        if (g_devs[i].state == DEV_READY && g_devs[i].port) {
+            const char* kind = g_devs[i].is_keyboard ? "kbd" : (g_devs[i].is_mouse ? "mse" : "dev");
+            line[pos++] = 'P';
+            if (g_devs[i].port >= 10) line[pos++] = '0' + (g_devs[i].port / 10);
+            line[pos++] = '0' + (g_devs[i].port % 10);
+            line[pos++] = ':';
+            for (uint32 j = 0; kind[j]; j++) line[pos++] = kind[j];
+            line[pos++] = ' ';
+        }
+    }
+    line[pos] = 0;
+    (void)pos;
+    graphics_draw_text_fb_direct(8, 8, line, 0x40, 0xFF, 0xE0, 2);
+}
+
 void usb_poll(void) {
     if (!g_xhci_present) return;
     g_poll_count++;
@@ -755,6 +904,11 @@ void usb_poll(void) {
         }
 
         if (d->state == DEV_WAIT_RESET) {
+            if (d->wait_polls > 4000) {              /* dead port: give up */
+                d->state = DEV_FAILED;
+                continue;
+            }
+            d->wait_polls++;
             if (psc & XHCI_PORTSC_PED) {
                 /* reset completed: port enabled, bring up the device */
                 d->speed = (psc >> XHCI_PORTSC_SPEED_S) & XHCI_PORTSC_SPEED_M;

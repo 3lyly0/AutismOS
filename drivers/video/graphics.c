@@ -21,6 +21,8 @@ static uint8 g_graphics_initialized = 0;
    framebuffer, so no UI code needs to know the real resolution.
    --------------------------------------------------------------- */
 static volatile uint8* g_fb_addr = 0;
+static uint32 g_xmap[2560];            /* fb column -> backbuffer column */
+static uint32 g_ymap[1440];            /* fb row    -> backbuffer row    */
 static uint32 g_fb_pitch = 0;
 static uint32 g_fb_width = 0;
 static uint32 g_fb_height = 0;
@@ -407,12 +409,12 @@ void graphics_present(void) {
     }
 
     if (g_fb_active && g_fb_bpp == 32) {
-        /* nearest-neighbor scale of the 320x200 backbuffer into the fb */
+        /* nearest-neighbor scale via precomputed maps (no per-pixel div) */
         for (uint32 fy = 0; fy < g_fb_height; fy++) {
-            uint32 sy = (fy * SCREEN_HEIGHT) / g_fb_height;
+            uint32 sy = g_ymap[fy];
             volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
             for (uint32 fx = 0; fx < g_fb_width; fx++) {
-                uint32 sx = (fx * SCREEN_WIDTH) / g_fb_width;
+                uint32 sx = g_xmap[fx];
                 uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
                 uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
                                ((uint32)g_pal[c][1] << g_fb_green_pos) |
@@ -426,10 +428,10 @@ void graphics_present(void) {
 
     if (g_fb_active && g_fb_bpp == 24) {
         for (uint32 fy = 0; fy < g_fb_height; fy++) {
-            uint32 sy = (fy * SCREEN_HEIGHT) / g_fb_height;
+            uint32 sy = g_ymap[fy];
             volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
             for (uint32 fx = 0; fx < g_fb_width; fx++) {
-                uint32 sx = (fx * SCREEN_WIDTH) / g_fb_width;
+                uint32 sx = g_xmap[fx];
                 uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
                 uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
                                ((uint32)g_pal[c][1] << g_fb_green_pos) |
@@ -465,6 +467,44 @@ void graphics_init_framebuffer(uint32 addr, uint32 pitch, uint32 width, uint32 h
     graphics_init_framebuffer_ex(addr, pitch, width, height, bpp, 16, 8, 0);
 }
 
+/* Draw text DIRECTLY into the framebuffer (bypasses the backbuffer).
+ * Used for on-screen debug overlays that must survive between frames. */
+void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
+                                  uint8 r, uint8 gr, uint8 b, uint32 scale) {
+    if (!g_fb_active) return;
+    if (g_fb_bpp != 24 && g_fb_bpp != 32) return;
+
+    uint32 pix_bytes = g_fb_bpp / 8;
+    for (uint32 ti = 0; text[ti]; ti++) {
+        char ch = text[ti];
+        if (ch < 32 || ch > 126) ch = '?';
+        const uint8* glyph = g_font[(uint8)ch - 32];
+        uint32 base_x = x + ti * (FONT_WIDTH + FONT_SPACING) * scale;
+        for (uint32 col = 0; col < FONT_WIDTH; col++) {
+            uint8 bits = glyph[col];
+            for (uint32 row = 0; row < FONT_HEIGHT; row++) {
+                if (bits & (1u << row)) {
+                    for (uint32 sx = 0; sx < scale; sx++) {
+                        for (uint32 sy = 0; sy < scale; sy++) {
+                            uint32 px = base_x + col * scale + sx;
+                            uint32 py = y + row * scale + sy;
+                            if (px >= g_fb_width || py >= g_fb_height) continue;
+                            volatile uint8* p = g_fb_addr + py * g_fb_pitch + px * pix_bytes;
+                            p[0] = b;
+                            p[1] = gr;
+                            p[2] = r;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* fb dimensions for coordinate scaling (mouse deltas etc.) */
+uint32 graphics_fb_get_width(void)  { return g_fb_active ? g_fb_width  : SCREEN_WIDTH; }
+uint32 graphics_fb_get_height(void) { return g_fb_active ? g_fb_height : SCREEN_HEIGHT; }
+
 void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
                                   uint32 red_pos, uint32 green_pos, uint32 blue_pos) {
     fb_palette_init();
@@ -476,6 +516,12 @@ void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint3
     g_fb_width = width;
     g_fb_height = height;
     g_fb_bpp = bpp;
+    for (uint32 fx = 0; fx < width && fx < 2560; fx++) {
+        g_xmap[fx] = (fx * SCREEN_WIDTH) / width;
+    }
+    for (uint32 fy = 0; fy < height && fy < 1440; fy++) {
+        g_ymap[fy] = (fy * SCREEN_HEIGHT) / height;
+    }
     g_fb_active = 1;
     memset(g_backbuffer, COLOR_BLACK, sizeof(g_backbuffer));
     g_graphics_initialized = 1;

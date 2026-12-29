@@ -56,6 +56,18 @@ void isr_end_interrupt(int num) {
 
 
 void isr_irq_handler(REGISTERS *reg) {
+    /* Spurious IRQ7/IRQ15 detection (IRQ base = 0x20):
+     * read the In-Service Register; if our IRQ is not actually in service
+     * the interrupt was spurious — return with no print and no slave EOI.
+     * For a spurious IRQ15 the master cascade still needs an EOI. */
+    if (reg->int_no == 0x27) {
+        if (!(pic8259_read_isr(1) & 0x80)) return;
+    } else if (reg->int_no == 0x2F) {
+        if (!(pic8259_read_isr(0) & 0x80)) {
+            pic8259_eoi(0x20);             /* acknowledge the cascade */
+            return;
+        }
+    }
     if (g_interrupt_handlers[reg->int_no] != NULL) {
         ISR handler = g_interrupt_handlers[reg->int_no];
         handler(reg);
