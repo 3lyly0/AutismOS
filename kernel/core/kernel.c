@@ -141,34 +141,35 @@ static uint8 mb2_setup_graphics(const void* mbi) {
     return found_fb;
 }
 
-/* Identity-map the framebuffer range after paging is enabled */
+/* Identity-map the framebuffer range after paging is enabled.
+ * TODO(Step 1.10): switch to full 64-bit base + mmio_map_phys(). */
 static void framebuffer_map_after_paging(void) {
-    uint32 base = graphics_fb_get_base();
-    uint32 size = graphics_fb_get_size();
+    uint64 base = graphics_fb_get_base();
+    uint64 size = graphics_fb_get_size();
     if (size == 0) {
         return;
     }
 
-    uint32 end = base + size;
-    debug_print("Mapping framebuffer pages: 0x");
-    debug_print_hex(base);
-    debug_print(" - 0x");
-    debug_print_hex(end);
+    uint64 end = base + size;
+    debug_print("Mapping framebuffer pages: ");
+    debug_print_hex64(base);
+    debug_print(" - ");
+    debug_print_hex64(end);
     debug_print("\n");
 
-    uint32 count = 0;
-    for (uint32 page = base & ~0xFFF; page < end; page += PAGE_SIZE) {
+    uint64 count = 0;
+    for (uint64 page = base & ~0xFFFULL; page < end; page += PAGE_SIZE) {
         map_page(page, page, PAGE_PRESENT | PAGE_WRITE);
         asm volatile("invlpg (%0)" : : "r"(page) : "memory");
         count++;
     }
     debug_print("FB pages mapped: ");
-    debug_print_hex(count);
+    debug_print_hex64(count);
     debug_print("\n");
-    debug_print("PTE @0x80000000 = 0x");
-    debug_print_hex(get_pte(0x80000000));
-    debug_print("  PTE @0x80001000 = 0x");
-    debug_print_hex(get_pte(0x80001000));
+    debug_print("PTE @0x80000000 = ");
+    debug_print_hex64(get_pte(0x80000000ULL));
+    debug_print("  PTE @0x80001000 = ");
+    debug_print_hex64(get_pte(0x80001000ULL));
     debug_print("\n");
 }
 
@@ -207,7 +208,7 @@ void kmain(uint64_t magic, void* boot_info) {
     }
 #endif
 
-    paging_init();
+    paging_init(boot_info);
     paging_enable();
 
     if (using_fb) {

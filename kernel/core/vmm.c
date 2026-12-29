@@ -7,268 +7,211 @@
 
 /* Global VMM state */
 static struct {
-    page_directory_t* kernel_dir;   /* Kernel page directory */
-    page_directory_t* current_dir;  /* Current page directory */
+    page_directory_t* kernel_dir;
+    page_directory_t* current_dir;
     vmm_stats_t stats;
     uint8_t initialized;
 } g_vmm;
 
-/* Kernel space starts at 3GB */
-#define KERNEL_SPACE_START 0xC0000000
+/* Per-directory VMA bookkeeping.  The page directory itself stays a bare
+ * 4 KiB PML4 frame owned by memory.c; metadata lives here. */
+#define MAX_VMM_SPACES 32
+typedef struct {
+    page_directory_t* dir;
+    vma_t* vma_list;
+    uint32_t ref_count;
+    uint8_t used;
+} vmm_space_t;
+static vmm_space_t g_spaces[MAX_VMM_SPACES];
 
-/* Get page table for a virtual address */
-static uint32_t* get_page_table(page_directory_t* dir, uint32_t virt, int create) {
-    uint32_t dir_index = VMM_DIR_INDEX(virt);
-    
-    /* Check if page table exists */
-    if (dir->tables[dir_index]) {
-        return dir->tables[dir_index];
+/* User-space scan window for vmm_find_free_region. */
+#define VMM_USER_START 0x100000ULL
+#define VMM_USER_END   0xC0000000ULL
+
+static vmm_space_t* find_space(page_directory_t* dir, int create) {
+    if (!dir) {
+        return NULL;
     }
-    
+    for (int i = 0; i < MAX_VMM_SPACES; i++) {
+        if (g_spaces[i].used && g_spaces[i].dir == dir) {
+            return &g_spaces[i];
+        }
+    }
     if (!create) {
         return NULL;
     }
-    
-    /* Allocate new page table */
-    uint32_t phys_frame = pmm_alloc_frame();
-    if (phys_frame == 0) {
-        return NULL;
+    for (int i = 0; i < MAX_VMM_SPACES; i++) {
+        if (!g_spaces[i].used) {
+            g_spaces[i].used = 1;
+            g_spaces[i].dir = dir;
+            g_spaces[i].vma_list = NULL;
+            g_spaces[i].ref_count = 1;
+            return &g_spaces[i];
+        }
     }
-    
-    uint32_t* table = (uint32_t*)PMM_FRAME_TO_ADDR(phys_frame);
-    
-    /* Clear the page table */
-    memset(table, 0, VMM_PAGE_SIZE);
-    
-    /* Set directory entry */
-    dir->entries[dir_index] = (uint32_t)table | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-    dir->tables[dir_index] = table;
-    
-    return table;
+    return NULL;
 }
 
 int vmm_init(void) {
     if (g_vmm.initialized) {
         return 0;
     }
-    
-    /* Allocate kernel page directory */
-    g_vmm.kernel_dir = (page_directory_t*)kmalloc(sizeof(page_directory_t));
+
+    g_vmm.kernel_dir = get_kernel_page_directory();
     if (!g_vmm.kernel_dir) {
         return -1;
     }
-    
-    memset(g_vmm.kernel_dir, 0, sizeof(page_directory_t));
-    g_vmm.kernel_dir->ref_count = 1;
-    g_vmm.kernel_dir->vma_list = NULL;
-    
-    /* Identity map first 4MB (kernel code + data) */
-    for (uint32_t addr = 0; addr < 0x400000; addr += VMM_PAGE_SIZE) {
-        if (vmm_map_page(g_vmm.kernel_dir, addr, addr, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE) != 0) {
-            return -1;
-        }
+    if (!find_space(g_vmm.kernel_dir, 1)) {
+        return -1;
     }
-    
-    /* Map kernel heap area (identity mapped for now) */
-    /* This would be expanded when heap grows */
-    
+
     g_vmm.current_dir = g_vmm.kernel_dir;
-    g_vmm.stats.total_pages = 1024; /* 4MB / 4KB */
-    g_vmm.stats.kernel_pages = 1024;
-    g_vmm.stats.user_pages = 0;
-    g_vmm.stats.vma_count = 0;
+    memset(&g_vmm.stats, 0, sizeof(g_vmm.stats));
     g_vmm.initialized = 1;
-    
-    debug_print("VMM: initialized with kernel directory at 0x");
-    debug_print_hex((uint32_t)g_vmm.kernel_dir);
+
+    debug_print("VMM: initialized with kernel directory at ");
+    debug_print_hex64((uint64_t)(uintptr_t)g_vmm.kernel_dir);
     debug_print("\n");
-    
     return 0;
 }
 
 page_directory_t* vmm_create_directory(void) {
-    /* Allocate directory structure */
-    page_directory_t* dir = (page_directory_t*)kmalloc(sizeof(page_directory_t));
+    page_directory_t* dir = create_page_directory();
     if (!dir) {
         return NULL;
     }
-    
-    memset(dir, 0, sizeof(page_directory_t));
-    dir->ref_count = 1;
-    dir->vma_list = NULL;
-    
-    /* Copy kernel space mappings (above 3GB) */
-    if (g_vmm.kernel_dir) {
-        for (int i = 768; i < 1024; i++) {
-            dir->entries[i] = g_vmm.kernel_dir->entries[i];
-            dir->tables[i] = g_vmm.kernel_dir->tables[i];
-        }
+    if (!find_space(dir, 1)) {
+        free_page(dir);
+        return NULL;
     }
-    
-    debug_print("VMM: created new directory at 0x");
-    debug_print_hex((uint32_t)dir);
+
+    debug_print("VMM: created directory at ");
+    debug_print_hex64((uint64_t)(uintptr_t)dir);
     debug_print("\n");
-    
     return dir;
 }
 
 void vmm_destroy_directory(page_directory_t* dir) {
     if (!dir || dir == g_vmm.kernel_dir) {
-        return; /* Don't destroy kernel directory */
+        return;
     }
-    
-    /* Free user-space page tables */
-    for (int i = 0; i < 768; i++) {
-        if (dir->tables[i]) {
-            /* Free the physical frame */
-            uint32_t phys = (uint32_t)dir->tables[i];
-            pmm_free_frame(PMM_ADDR_TO_FRAME(phys));
+
+    vmm_space_t* space = find_space(dir, 0);
+    if (space) {
+        vma_t* vma = space->vma_list;
+        while (vma) {
+            vma_t* next = vma->next;
+            kfree(vma);
+            if (g_vmm.stats.vma_count > 0) {
+                g_vmm.stats.vma_count--;
+            }
+            vma = next;
         }
+        space->vma_list = NULL;
+        space->used = 0;
+        space->dir = NULL;
     }
-    
-    /* Free VMAs */
-    vma_t* vma = dir->vma_list;
-    while (vma) {
-        vma_t* next = vma->next;
-        kfree(vma);
-        vma = next;
-    }
-    
-    kfree(dir);
+    free_page(dir);
 }
 
 void vmm_switch_directory(page_directory_t* dir) {
     if (!dir) {
         return;
     }
-    
     g_vmm.current_dir = dir;
-    
-    /* Load CR3 with physical address of directory */
-    uint32_t phys;
-    if (vmm_get_physical(g_vmm.kernel_dir, (uint32_t)dir, &phys)) {
-        asm volatile("mov %0, %%cr3" : : "r"(phys));
-    }
+    switch_page_directory(dir);
 }
 
 page_directory_t* vmm_get_current_directory(void) {
     return g_vmm.current_dir;
 }
 
-int vmm_map_page(page_directory_t* dir, uint32_t virt, uint32_t phys, uint32_t flags) {
+int vmm_map_page(page_directory_t* dir, uint64_t virt, uint64_t phys, uint64_t flags) {
     if (!dir) {
         dir = g_vmm.current_dir;
     }
-    
     if (!dir) {
         return -1;
     }
-    
-    /* Align addresses */
-    virt &= VMM_PAGE_MASK;
-    phys &= VMM_PAGE_MASK;
-    
-    /* Get or create page table */
-    uint32_t* table = get_page_table(dir, virt, 1);
-    if (!table) {
+
+    if (map_page_in_directory(dir, virt, phys, flags) != 0) {
         return -1;
     }
-    
-    /* Set page table entry */
-    uint32_t table_index = VMM_TABLE_INDEX(virt);
-    table[table_index] = phys | (flags & 0xFFF) | VMM_FLAG_PRESENT;
-    
-    /* Update stats */
+
     g_vmm.stats.total_pages++;
-    if (virt >= KERNEL_SPACE_START) {
+    if (dir == g_vmm.kernel_dir) {
         g_vmm.stats.kernel_pages++;
     } else {
         g_vmm.stats.user_pages++;
     }
-    
     return 0;
 }
 
-void vmm_unmap_page(page_directory_t* dir, uint32_t virt) {
+void vmm_unmap_page(page_directory_t* dir, uint64_t virt) {
     if (!dir) {
         dir = g_vmm.current_dir;
     }
-    
     if (!dir) {
         return;
     }
-    
-    virt &= VMM_PAGE_MASK;
-    
-    uint32_t* table = get_page_table(dir, virt, 0);
-    if (!table) {
-        return;
+
+    if (unmap_page_in_directory(dir, virt) == 0) {
+        if (g_vmm.stats.total_pages > 0) {
+            g_vmm.stats.total_pages--;
+        }
+        if (dir == g_vmm.kernel_dir) {
+            if (g_vmm.stats.kernel_pages > 0) {
+                g_vmm.stats.kernel_pages--;
+            }
+        } else if (g_vmm.stats.user_pages > 0) {
+            g_vmm.stats.user_pages--;
+        }
     }
-    
-    uint32_t table_index = VMM_TABLE_INDEX(virt);
-    table[table_index] = 0;
-    
-    /* Invalidate TLB entry */
-    asm volatile("invlpg (%0)" : : "r"(virt) : "memory");
-    
-    g_vmm.stats.total_pages--;
 }
 
-int vmm_get_physical(page_directory_t* dir, uint32_t virt, uint32_t* phys_out) {
+int vmm_get_physical(page_directory_t* dir, uint64_t virt, uint64_t* phys_out) {
     if (!dir) {
         dir = g_vmm.current_dir;
     }
-    
     if (!dir || !phys_out) {
         return 0;
     }
-    
-    virt &= VMM_PAGE_MASK;
-    
-    uint32_t* table = get_page_table(dir, virt, 0);
-    if (!table) {
+
+    uint64_t phys = virt_to_phys_in_directory(dir, virt);
+    if (phys == 0) {
         return 0;
     }
-    
-    uint32_t table_index = VMM_TABLE_INDEX(virt);
-    uint32_t entry = table[table_index];
-    
-    if (!(entry & VMM_FLAG_PRESENT)) {
-        return 0;
-    }
-    
-    *phys_out = entry & VMM_PAGE_MASK;
+    *phys_out = phys & VMM_PAGE_MASK;
     return 1;
 }
 
-int vmm_is_mapped(page_directory_t* dir, uint32_t virt) {
-    uint32_t phys;
+int vmm_is_mapped(page_directory_t* dir, uint64_t virt) {
+    uint64_t phys;
     return vmm_get_physical(dir, virt, &phys);
 }
 
-int vmm_alloc_page(page_directory_t* dir, uint32_t virt, uint32_t flags) {
-    /* Allocate physical frame */
-    uint32_t frame = pmm_alloc_frame();
-    if (frame == 0) {
+int vmm_alloc_page(page_directory_t* dir, uint64_t virt, uint64_t flags) {
+    uint64_t frame = pmm_alloc_frame64();
+    if (frame == PMM_NO_FRAME) {
         return -1;
     }
-    
-    uint32_t phys = PMM_FRAME_TO_ADDR(frame);
-    
-    /* Map it */
+    uint64_t phys = PMM_FRAME_TO_ADDR(frame);
+
     if (vmm_map_page(dir, virt, phys, flags) != 0) {
-        pmm_free_frame(frame);
+        pmm_free_frame64(frame);
         return -1;
     }
-    
     return 0;
 }
 
-int vmm_alloc_pages(page_directory_t* dir, uint32_t virt, uint32_t count, uint32_t flags) {
-    for (uint32_t i = 0; i < count; i++) {
+int vmm_alloc_pages(page_directory_t* dir, uint64_t virt, uint64_t count, uint64_t flags) {
+    for (uint64_t i = 0; i < count; i++) {
         if (vmm_alloc_page(dir, virt + i * VMM_PAGE_SIZE, flags) != 0) {
-            /* Rollback */
-            for (uint32_t j = 0; j < i; j++) {
+            for (uint64_t j = 0; j < i; j++) {
+                uint64_t phys;
+                if (vmm_get_physical(dir, virt + j * VMM_PAGE_SIZE, &phys)) {
+                    pmm_free_frame64(PMM_ADDR_TO_FRAME(phys));
+                }
                 vmm_unmap_page(dir, virt + j * VMM_PAGE_SIZE);
             }
             return -1;
@@ -277,75 +220,70 @@ int vmm_alloc_pages(page_directory_t* dir, uint32_t virt, uint32_t count, uint32
     return 0;
 }
 
-void vmm_free_pages(page_directory_t* dir, uint32_t virt, uint32_t count) {
-    for (uint32_t i = 0; i < count; i++) {
-        uint32_t addr = virt + i * VMM_PAGE_SIZE;
-        
-        /* Get physical address before unmapping */
-        uint32_t phys;
+void vmm_free_pages(page_directory_t* dir, uint64_t virt, uint64_t count) {
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t addr = virt + i * VMM_PAGE_SIZE;
+        uint64_t phys;
         if (vmm_get_physical(dir, addr, &phys)) {
-            pmm_free_frame(PMM_ADDR_TO_FRAME(phys));
+            pmm_free_frame64(PMM_ADDR_TO_FRAME(phys));
         }
-        
         vmm_unmap_page(dir, addr);
     }
 }
 
-vma_t* vmm_create_vma(page_directory_t* dir, uint32_t start, uint32_t size, 
-                      uint32_t flags, vma_type_t type) {
+vma_t* vmm_create_vma(page_directory_t* dir, uint64_t start, uint64_t size,
+                      uint64_t flags, vma_type_t type) {
     if (!dir) {
         return NULL;
     }
-    
-    /* Align start and size */
+
+    vmm_space_t* space = find_space(dir, 1);
+    if (!space) {
+        return NULL;
+    }
+
     start = (start + VMM_PAGE_SIZE - 1) & VMM_PAGE_MASK;
     size = (size + VMM_PAGE_SIZE - 1) & VMM_PAGE_MASK;
-    
-    /* Allocate VMA structure */
+    if (size == 0 || start + size < start) {
+        return NULL;
+    }
+
     vma_t* vma = (vma_t*)kmalloc(sizeof(vma_t));
     if (!vma) {
         return NULL;
     }
-    
     vma->start = start;
     vma->end = start + size;
     vma->flags = flags;
     vma->type = type;
     vma->next = NULL;
-    
-    /* Add to directory's VMA list */
-    if (!dir->vma_list) {
-        dir->vma_list = vma;
+
+    if (!space->vma_list) {
+        space->vma_list = vma;
     } else {
-        vma_t* current = dir->vma_list;
+        vma_t* current = space->vma_list;
         while (current->next) {
             current = current->next;
         }
         current->next = vma;
     }
-    
     g_vmm.stats.vma_count++;
-    
     return vma;
 }
 
-uint32_t vmm_find_free_region(page_directory_t* dir, uint32_t size, uint32_t hint) {
+uint64_t vmm_find_free_region(page_directory_t* dir, uint64_t size, uint64_t hint) {
     if (!dir) {
         return 0;
     }
-    
-    /* Align size */
     size = (size + VMM_PAGE_SIZE - 1) & VMM_PAGE_MASK;
-    
-    /* Default user space range: 1MB to 3GB */
-    uint32_t start = hint ? hint : 0x100000;
-    uint32_t end = KERNEL_SPACE_START;
-    
-    /* Check if hint region is free */
-    if (hint) {
+    if (size == 0 || size > VMM_USER_END - VMM_USER_START) {
+        return 0;
+    }
+
+    if (hint != 0 && hint + size >= hint && hint + size <= VMM_USER_END) {
         int free = 1;
-        for (uint32_t addr = hint; addr < hint + size; addr += VMM_PAGE_SIZE) {
-            if (vmm_is_mapped(dir, addr)) {
+        for (uint64_t off = 0; off < size; off += VMM_PAGE_SIZE) {
+            if (vmm_is_mapped(dir, hint + off)) {
                 free = 0;
                 break;
             }
@@ -354,14 +292,12 @@ uint32_t vmm_find_free_region(page_directory_t* dir, uint32_t size, uint32_t hin
             return hint;
         }
     }
-    
-    /* Scan for free region */
-    for (uint32_t addr = start; addr < end - size; addr += VMM_PAGE_SIZE) {
+
+    for (uint64_t addr = VMM_USER_START; addr + size <= VMM_USER_END; addr += VMM_PAGE_SIZE) {
         int free = 1;
-        for (uint32_t check = addr; check < addr + size; check += VMM_PAGE_SIZE) {
-            if (vmm_is_mapped(dir, check)) {
+        for (uint64_t off = 0; off < size; off += VMM_PAGE_SIZE) {
+            if (vmm_is_mapped(dir, addr + off)) {
                 free = 0;
-                addr = check; /* Skip to after this mapped page */
                 break;
             }
         }
@@ -369,43 +305,44 @@ uint32_t vmm_find_free_region(page_directory_t* dir, uint32_t size, uint32_t hin
             return addr;
         }
     }
-    
-    return 0; /* No free region found */
+    return 0;
 }
 
 void vmm_get_stats(vmm_stats_t* stats) {
-    if (stats) {
-        *stats = g_vmm.stats;
-        stats->initialized = g_vmm.initialized;
+    if (!stats) {
+        return;
     }
+    *stats = g_vmm.stats;
+    stats->initialized = g_vmm.initialized;
 }
 
 void vmm_dump(void) {
     debug_print("\n=== Virtual Memory Manager ===\n");
-    debug_print("Kernel directory: 0x");
-    debug_print_hex((uint32_t)g_vmm.kernel_dir);
-    debug_print("\nCurrent directory: 0x");
-    debug_print_hex((uint32_t)g_vmm.current_dir);
+    debug_print("Kernel directory: ");
+    debug_print_hex64((uint64_t)(uintptr_t)g_vmm.kernel_dir);
+    debug_print("\nCurrent directory: ");
+    debug_print_hex64((uint64_t)(uintptr_t)g_vmm.current_dir);
     debug_print("\nTotal pages: ");
-    debug_print_hex(g_vmm.stats.total_pages);
+    debug_print_hex64(g_vmm.stats.total_pages);
     debug_print("\nUser pages: ");
-    debug_print_hex(g_vmm.stats.user_pages);
+    debug_print_hex64(g_vmm.stats.user_pages);
     debug_print("\nKernel pages: ");
-    debug_print_hex(g_vmm.stats.kernel_pages);
+    debug_print_hex64(g_vmm.stats.kernel_pages);
     debug_print("\nVMA count: ");
-    debug_print_hex(g_vmm.stats.vma_count);
+    debug_print_hex64(g_vmm.stats.vma_count);
     debug_print("\n");
-    
-    if (g_vmm.current_dir && g_vmm.current_dir->vma_list) {
+
+    vmm_space_t* space = find_space(g_vmm.current_dir, 0);
+    if (space && space->vma_list) {
         debug_print("VMAs:\n");
-        vma_t* vma = g_vmm.current_dir->vma_list;
+        vma_t* vma = space->vma_list;
         while (vma) {
-            debug_print("  0x");
-            debug_print_hex(vma->start);
-            debug_print(" - 0x");
-            debug_print_hex(vma->end);
+            debug_print("  ");
+            debug_print_hex64(vma->start);
+            debug_print(" - ");
+            debug_print_hex64(vma->end);
             debug_print(" type ");
-            debug_print_hex(vma->type);
+            debug_print_hex64((uint64_t)vma->type);
             debug_print("\n");
             vma = vma->next;
         }
