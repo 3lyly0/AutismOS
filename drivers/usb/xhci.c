@@ -36,7 +36,6 @@
 #ifndef PAGE_SIZE
 #define PAGE_SIZE 4096
 #endif
-#define PAGE_PCD 0x10u
 
 /* ------------------------------------------------------------------ MMIO */
 #define XHCI_HCSPARAMS1     0x04
@@ -135,9 +134,11 @@ typedef struct trb {
 #define MAX_CTX_SIZE        2176
 #define MAX_DEV_CTX_SIZE    2048
 #define MAX_PORT_LINES      16
+/* Sanity bound for MMIO mapping; not a fixed page cap on the BAR itself. */
+#define XHCI_MMIO_MAX       (16ULL * 1024ULL * 1024ULL)
 
 /* per-controller diagnostics bits */
-#define DIAG_BAR            (1u << 0)   /* BAR invalid or above 4 GiB    */
+#define DIAG_BAR            (1u << 0)   /* BAR invalid (I/O, zero, type) */
 #define DIAG_MAP            (1u << 1)   /* MMIO offsets invalid/too large*/
 #define DIAG_HANDOFF        (1u << 2)   /* BIOS handoff timed out        */
 #define DIAG_HCRST          (1u << 3)   /* HCRST did not self-clear      */
@@ -222,7 +223,7 @@ typedef struct xhci_ctrl {
     volatile uint8* rts;
     volatile uint8* db;
     uint32  caplen;
-    uint32  map_bytes;
+    uint64  map_bytes;
     uint32  max_slots;
     uint32  max_ports;
     uint32  hccparams1;
@@ -249,8 +250,8 @@ typedef struct xhci_ctrl {
     usb_dev_t devs[MAX_SLOTS];
 
     /* data buffers for control transfers and HID reports */
-    uint8   desc_buf[MAX_SLOTS][512] __attribute__((aligned(16)));
-    uint8   report_buf[MAX_SLOTS][16] __attribute__((aligned(16)));
+    uint8   desc_buf[MAX_SLOTS][512] __attribute__((aligned(64)));
+    uint8   report_buf[MAX_SLOTS][64] __attribute__((aligned(64)));
 
     struct { uint32 slot; uint32 epid; } kicks[32];
     uint32  kick_count;
@@ -261,21 +262,37 @@ static uint32 g_ctrl_count = 0;
 static uint32 g_poll_count = 0;
 static uint8  g_ps2_disabled = 0;
 
-static inline uint32 rd32(volatile uint8* base, uint32 off) {
+static inline uint32 rd32(volatile uint8* base, uint64 off) {
     return *(volatile uint32*)(base + off);
 }
-static inline void wr32(volatile uint8* base, uint32 off, uint32 v) {
+static inline void wr32(volatile uint8* base, uint64 off, uint32 v) {
     *(volatile uint32*)(base + off) = v;
 }
-static inline uint32 rd_ops(xhci_ctrl_t* c, uint32 off) { return rd32(c->ops, off); }
-static inline void wr_ops(xhci_ctrl_t* c, uint32 off, uint32 v) { wr32(c->ops, off, v); }
-static inline uint32 rd_rts(xhci_ctrl_t* c, uint32 off) { return rd32(c->rts, off); }
-static inline void wr_rts(xhci_ctrl_t* c, uint32 off, uint32 v) { wr32(c->rts, off, v); }
+static inline uint32 rd_ops(xhci_ctrl_t* c, uint64 off) { return rd32(c->ops, off); }
+static inline void wr_ops(xhci_ctrl_t* c, uint64 off, uint32 v) { wr32(c->ops, off, v); }
+static inline uint32 rd_rts(xhci_ctrl_t* c, uint64 off) { return rd32(c->rts, off); }
+static inline void wr_rts(xhci_ctrl_t* c, uint64 off, uint32 v) { wr32(c->rts, off, v); }
 
-static uint32 virt_to_phys(void* p) { return (uint32)p; }
+/* Translate an identity-mapped kernel pointer to its 64-bit physical address. */
+static uint64 phys64(const void* p) {
+    return virt_to_phys((uint64)(uintptr_t)p);
+}
+
+/* Write a full 64-bit DMA pointer into a TRB parameter field. */
+static void trb_set_ptr(trb_t* t, uint64 addr) {
+    t->p1 = (uint32)(addr & 0xFFFFFFFFu);
+    t->p2 = (uint32)(addr >> 32);
+}
+
+/* Write a 64-bit register as low dword followed by high dword. */
+static void wr64_reg(volatile uint8* base, uint64 off, uint64 value) {
+    wr32(base, off, (uint32)(value & 0xFFFFFFFFu));
+    wr32(base, off + 4u, (uint32)(value >> 32));
+}
 
 static void xhci_debug(const char* s) { debug_print(s); }
 static void xhci_debug_hex(uint32 v) { debug_print_hex(v); }
+static void xhci_debug_hex64(uint64 v) { debug_print_hex64(v); }
 
 static void memzero(void* dst, uint32 n) {
     uint8* p = (uint8*)dst;
@@ -360,11 +377,6 @@ static void xhci_parse_ext_caps(xhci_ctrl_t* c) {
     }
 }
 
-static void map_mmio_page(uint32 page) {
-    map_page(page, page, PAGE_PRESENT | PAGE_WRITE | PAGE_PCD);
-    asm volatile("invlpg (%0)" : : "r"(page) : "memory");
-}
-
 /* ------------------------------------------------------ controller reset */
 static int xhci_reset_controller(xhci_ctrl_t* c) {
     uint32 cmd = rd_ops(c, XHCI_USBCMD);
@@ -415,8 +427,7 @@ static void ring_advance(xfer_ring_t* r) {
     r->enqueue++;
     if (r->enqueue == XFER_RING_SIZE - 1) {
         trb_t* link = &r->trbs[r->enqueue];
-        link->p1 = virt_to_phys(&r->trbs[0]);
-        link->p2 = 0;
+        trb_set_ptr(link, phys64(&r->trbs[0]));
         link->status = 0;
         link->control = (TRB_TYPE_LINK << TRB_TYPE_SHIFT) | TRB_TOGGLE_CYCLE |
                         (r->pcs ? TRB_CYCLE : 0);
@@ -427,13 +438,14 @@ static void ring_advance(xfer_ring_t* r) {
 
 static void ring_reset(xfer_ring_t* r) {
     memzero(r->trbs, sizeof(r->trbs));
-    r->trbs[XFER_RING_SIZE - 1].p1 = virt_to_phys(&r->trbs[0]);
+    trb_set_ptr(&r->trbs[XFER_RING_SIZE - 1], phys64(&r->trbs[0]));
     r->trbs[XFER_RING_SIZE - 1].control =
         (TRB_TYPE_LINK << TRB_TYPE_SHIFT) | TRB_TOGGLE_CYCLE | TRB_CYCLE;
     r->enqueue = 0;
     r->pcs = 1;
 }
 
+/* Post a TRB with a raw 64-bit parameter pair (setup packets etc.). */
 static trb_t* ring_post(xfer_ring_t* r, uint32 p1, uint32 p2, uint32 status, uint32 control) {
     trb_t* t = &r->trbs[r->enqueue];
     t->p1 = p1;
@@ -444,17 +456,21 @@ static trb_t* ring_post(xfer_ring_t* r, uint32 p1, uint32 p2, uint32 status, uin
     return t;
 }
 
-static void cmd_post(xhci_ctrl_t* c, uint32 p1, uint32 p2, uint32 status, uint32 control) {
+/* Post a TRB whose parameter field is a full 64-bit DMA address. */
+static trb_t* ring_post_ptr(xfer_ring_t* r, uint64 addr, uint32 status, uint32 control) {
+    return ring_post(r, (uint32)(addr & 0xFFFFFFFFu), (uint32)(addr >> 32),
+                     status, control);
+}
+
+static void cmd_post(xhci_ctrl_t* c, uint64 addr, uint32 status, uint32 control) {
     trb_t* t = &c->cmd_ring[c->cmd_enqueue];
-    t->p1 = p1;
-    t->p2 = p2;
+    trb_set_ptr(t, addr);
     t->status = status;
     t->control = (control & ~TRB_CYCLE) | (c->cmd_pcs ? TRB_CYCLE : 0);
     c->cmd_enqueue++;
     if (c->cmd_enqueue == CMD_RING_SIZE - 1) {
         trb_t* link = &c->cmd_ring[c->cmd_enqueue];
-        link->p1 = virt_to_phys(&c->cmd_ring[0]);
-        link->p2 = 0;
+        trb_set_ptr(link, phys64(&c->cmd_ring[0]));
         link->status = 0;
         link->control = (TRB_TYPE_LINK << TRB_TYPE_SHIFT) | TRB_TOGGLE_CYCLE |
                         (c->cmd_pcs ? TRB_CYCLE : 0);
@@ -588,9 +604,8 @@ static void ep0_transfer(xhci_ctrl_t* c, usb_dev_t* d, uint32 bmRequestType,
               (TRB_IDT | (trt << 16) | (TRB_TYPE_SETUP << TRB_TYPE_SHIFT)));
     if (length && data_buf) {
         uint32 dir = (bmRequestType & 0x80u) ? TRB_DIR_IN : 0;
-        ring_post(&d->ep0_ring, virt_to_phys(data_buf), 0,
-                  (length & 0x1FFFFu),
-                  (dir | (TRB_TYPE_DATA << TRB_TYPE_SHIFT)));
+        ring_post_ptr(&d->ep0_ring, phys64(data_buf), (length & 0x1FFFFu),
+                      (dir | (TRB_TYPE_DATA << TRB_TYPE_SHIFT)));
     }
     uint32 dir_status = (length && (bmRequestType & 0x80u)) ? 0 : TRB_DIR_IN;
     ring_post(&d->ep0_ring, 0, 0,
@@ -603,9 +618,8 @@ static void arm_interrupt_ep(xhci_ctrl_t* c, usb_dev_t* d) {
     /* post one read TRB; re-armed after each report event */
     uint32 len = d->ep_in_mps ? d->ep_in_mps : 8;
     if (len > 16) len = 16;
-    ring_post(&d->epin_ring, virt_to_phys(c->report_buf[d->slot - 1]), 0,
-              len,
-              (TRB_IOC | (TRB_TYPE_NORMAL << TRB_TYPE_SHIFT)));
+    ring_post_ptr(&d->epin_ring, phys64(c->report_buf[d->slot - 1]), len,
+                  (TRB_IOC | (TRB_TYPE_NORMAL << TRB_TYPE_SHIFT)));
     d->epin_outstanding = 1;
     kick_later(c, d->slot, d->ep_in_epid);
 }
@@ -741,8 +755,9 @@ static void build_address_ctx(xhci_ctrl_t* c, usb_dev_t* d) {
     ep0[0] = 0;
     /* type=control, CErr=3, max packet size [31:16] */
     ep0[1] = (4u << 3) | (3u << 1) | (mps << 16);
-    ep0[2] = (virt_to_phys(&d->ep0_ring.trbs[0]) & ~0xFu) | 1u;
-    ep0[3] = 0;
+    uint64 ep0_ring_phys = phys64(&d->ep0_ring.trbs[0]);
+    ep0[2] = ((uint32)ep0_ring_phys & ~0xFu) | 1u;
+    ep0[3] = (uint32)(ep0_ring_phys >> 32);
     ep0[4] = 8;
 }
 
@@ -810,8 +825,9 @@ static void build_config_ep_ctx(xhci_ctrl_t* c, usb_dev_t* d) {
     ep[0] = (iv & 0xFFu) << 16;                     /* interval */
     /* type=interrupt IN, CErr=3, max packet size */
     ep[1] = (7u << 3) | (3u << 1) | ((uint32)d->ep_in_mps << 16);
-    ep[2] = (virt_to_phys(&d->epin_ring.trbs[0]) & ~0xFu) | 1u;
-    ep[3] = 0;
+    uint64 epin_ring_phys = phys64(&d->epin_ring.trbs[0]);
+    ep[2] = ((uint32)epin_ring_phys & ~0xFu) | 1u;
+    ep[3] = (uint32)(epin_ring_phys >> 32);
     ep[4] = ((uint32)d->ep_in_mps << 16) | (uint32)d->ep_in_mps;
 }
 
@@ -837,13 +853,13 @@ static void ctrl_post_commands(xhci_ctrl_t* c) {
             xhci_debug("USB: enable slot for port ");
             xhci_debug_hex(d->port);
             xhci_debug("\n");
-            cmd_post(c, 0, 0, 0, (TRB_TYPE_ENABLE_SLOT << TRB_TYPE_SHIFT));
+            cmd_post(c, 0, 0, (TRB_TYPE_ENABLE_SLOT << TRB_TYPE_SHIFT));
             return;
         }
         if (d->state == DEV_WAIT_ADDR_REQ && d->slot >= 1) {
             build_address_ctx(c, d);
             memzero(c->dev_ctx[d->slot - 1], MAX_DEV_CTX_SIZE);
-            c->dcbaa[d->slot] = (uint64_t)virt_to_phys(c->dev_ctx[d->slot - 1]);
+            c->dcbaa[d->slot] = phys64(c->dev_ctx[d->slot - 1]);
             c->cmd_pending = CMD_ADDRESS_DEV;
             c->cmd_dev_idx = (uint8)i;
             c->cmd_started = g_poll_count;
@@ -855,7 +871,7 @@ static void ctrl_post_commands(xhci_ctrl_t* c) {
             xhci_debug(" port=");
             xhci_debug_hex(d->port);
             xhci_debug("\n");
-            cmd_post(c, virt_to_phys(c->in_ctx[d->slot - 1]), 0, 0,
+            cmd_post(c, phys64(c->in_ctx[d->slot - 1]), 0,
                      ((uint32)d->slot << 24) |
                      (TRB_TYPE_ADDRESS_DEV << TRB_TYPE_SHIFT));
             return;
@@ -866,7 +882,7 @@ static void ctrl_post_commands(xhci_ctrl_t* c) {
             c->cmd_dev_idx = (uint8)i;
             c->cmd_started = g_poll_count;
             d->state = DEV_WAIT_CONFIG_EP;
-            cmd_post(c, virt_to_phys(c->in_ctx[d->slot - 1]), 0, 0,
+            cmd_post(c, phys64(c->in_ctx[d->slot - 1]), 0,
                      ((uint32)d->slot << 24) |
                      (TRB_TYPE_CONFIG_EP << TRB_TYPE_SHIFT));
             return;
@@ -882,7 +898,7 @@ static void ctrl_post_commands(xhci_ctrl_t* c) {
             xhci_debug(" mps=");
             xhci_debug_hex(d->ep0_new_mps);
             xhci_debug("\n");
-            cmd_post(c, virt_to_phys(c->in_ctx[d->slot - 1]), 0, 0,
+            cmd_post(c, phys64(c->in_ctx[d->slot - 1]), 0,
                      ((uint32)d->slot << 24) |
                      (TRB_TYPE_EVAL_CONTEXT << TRB_TYPE_SHIFT));
             return;
@@ -1117,9 +1133,9 @@ static void evt_process(xhci_ctrl_t* c) {
         }
         if (processed > 200) break;
     }
-    wr_rts(c, XHCI_RTS_ERDP(0),
-           (virt_to_phys(&c->evt_ring[c->evt_dequeue]) & ~0xFu) | 0x8u);
-    wr_rts(c, XHCI_RTS_ERDP(0) + 4, 0);
+    uint64 evt_deq_phys = phys64(&c->evt_ring[c->evt_dequeue]);
+    wr64_reg(c->rts, XHCI_RTS_ERDP(0),
+             (evt_deq_phys & ~0xFULL) | 0x8ULL);
     kick_flush(c);
 }
 
@@ -1325,24 +1341,31 @@ static void ctrl_poll(xhci_ctrl_t* c) {
 /* ----------------------------------------------------------- init / poll */
 static void setup_controller(xhci_ctrl_t* c) {
     if (c->diag & DIAG_BAR) {
-        xhci_debug("USB: xHCI BAR invalid or above 4GB\n");
+        xhci_debug("USB: xHCI BAR invalid or I/O\n");
         return;
     }
 
-    uint32 bar32 = (uint32)c->bar;
     uint16 pci_cmd = pci_read_word(c->bus, c->dev, c->func, PCI_COMMAND);
     pci_write_word(c->bus, c->dev, c->func, PCI_COMMAND,
                    pci_cmd | PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER);
 
-    uint32 base_page = bar32 & ~0xFFFu;
-    map_mmio_page(base_page);
-    c->mmio = (volatile uint8*)bar32;
+    uint64 bar_base = c->bar & ~0xFFFULL;
+    uint64 bar_page_off = c->bar & (PAGE_SIZE - 1u);
+    /* Map the first page uncached before touching any capability register. */
+    if (mmio_map_phys(bar_base, PAGE_SIZE, PAGE_WRITE) == 0) {
+        c->diag |= DIAG_MAP;
+        xhci_debug("USB: xHCI MMIO first page map failed BAR=");
+        xhci_debug_hex64(c->bar);
+        xhci_debug("\n");
+        return;
+    }
 
-    uint32 caplen = c->mmio[0] & 0xFFu;
-    uint32 hcs1 = rd32(c->mmio, XHCI_HCSPARAMS1);
-    uint32 hcc = rd32(c->mmio, XHCI_HCCPARAMS1);
-    uint32 db_off = rd32(c->mmio, XHCI_DBOFF);
-    uint32 rts_off = rd32(c->mmio, XHCI_RTSOFF);
+    volatile uint8* probe = (volatile uint8*)(uintptr_t)c->bar;
+    uint32 caplen = probe[0] & 0xFFu;
+    uint32 hcs1 = rd32(probe, XHCI_HCSPARAMS1);
+    uint32 hcc = rd32(probe, XHCI_HCCPARAMS1);
+    uint32 db_off = rd32(probe, XHCI_DBOFF);
+    uint32 rts_off = rd32(probe, XHCI_RTSOFF);
 
     uint32 max_ports = (hcs1 >> 24) & 0xFFu;
     if (max_ports > 127) max_ports = 127;
@@ -1350,37 +1373,50 @@ static void setup_controller(xhci_ctrl_t* c) {
     if (max_slots > MAX_SLOTS) max_slots = MAX_SLOTS;
     uint32 xecp_off = ((hcc >> 16) & 0xFFFFu) * 4u;
 
-    if (caplen < 0x20 || caplen >= 16u * PAGE_SIZE ||
+    if (caplen < 0x20u || caplen >= PAGE_SIZE ||
         max_ports == 0 || max_slots == 0 ||
-        db_off == 0 || db_off >= 16u * PAGE_SIZE ||
-        rts_off == 0 || rts_off >= 16u * PAGE_SIZE) {
+        db_off == 0 || rts_off == 0) {
         c->diag |= DIAG_MAP;
         xhci_debug("USB: xHCI MMIO offsets invalid\n");
         return;
     }
 
-    uint32 ops_end = caplen + XHCI_PORTSC_BASE + max_ports * 16u;
-    uint32 rts_end = rts_off + 0x40u;
-    uint32 db_end = db_off + (max_slots + 1u) * 4u;
-    uint32 ecp_end = (xecp_off && xecp_off < 16u * PAGE_SIZE)
-                     ? (xecp_off + PAGE_SIZE) : 0u;
-    uint32 need = ops_end;
+    uint64 ops_end = (uint64)caplen + XHCI_PORTSC_BASE + (uint64)max_ports * 16u;
+    uint64 rts_end = (uint64)rts_off + 0x40u;
+    uint64 db_end = (uint64)db_off + ((uint64)max_slots + 1u) * 4u;
+    uint64 ecp_end = xecp_off ? ((uint64)xecp_off + PAGE_SIZE) : 0u;
+    uint64 need = ops_end;
     if (rts_end > need) need = rts_end;
     if (db_end > need) need = db_end;
     if (ecp_end > need) need = ecp_end;
-    uint32 pages = (need + PAGE_SIZE - 1u) / PAGE_SIZE;
-    if (pages == 0) pages = 1;
-    if (pages > 16) {
+    if (need > XHCI_MMIO_MAX) {
         c->diag |= DIAG_MAP;
-        xhci_debug("USB: xHCI MMIO too large\n");
+        xhci_debug("USB: xHCI MMIO range too large\n");
         return;
     }
-    for (uint32 p = 1; p < pages; p++) {
-        map_mmio_page(base_page + p * PAGE_SIZE);
+    uint64 map_size =
+        (bar_page_off + need + PAGE_SIZE - 1u) & ~((uint64)PAGE_SIZE - 1u);
+    uint64 mapped = mmio_map_phys(bar_base, map_size, PAGE_WRITE);
+    if (mapped != bar_base) {
+        c->diag |= DIAG_MAP;
+        xhci_debug("USB: xHCI MMIO map failed BAR=");
+        xhci_debug_hex64(c->bar);
+        xhci_debug(" size=");
+        xhci_debug_hex64(map_size);
+        xhci_debug("\n");
+        return;
+    }
+    uint64 pte = get_pte(c->bar);
+    if ((pte & (PAGE_PRESENT | PAGE_PCD | PAGE_PWT)) !=
+        (PAGE_PRESENT | PAGE_PCD | PAGE_PWT)) {
+        c->diag |= DIAG_MAP;
+        xhci_debug("USB: xHCI MMIO PTE missing uncached flags\n");
+        return;
     }
 
+    c->mmio = (volatile uint8*)(uintptr_t)c->bar;
     c->caplen = caplen;
-    c->map_bytes = pages * PAGE_SIZE;
+    c->map_bytes = map_size;
     c->ops = c->mmio + caplen;
     c->rts = c->mmio + rts_off;
     c->db = c->mmio + db_off;
@@ -1394,15 +1430,19 @@ static void setup_controller(xhci_ctrl_t* c) {
 
     xhci_debug("USB: xHCI ");
     xhci_debug_hex((((uint32)c->bus) << 8) | (((uint32)c->dev) << 3) | c->func);
+    xhci_debug(" BAR=");
+    xhci_debug_hex64(c->bar);
+    xhci_debug(" map=");
+    xhci_debug_hex64(map_size);
     xhci_debug(" ports=");
     xhci_debug_hex(max_ports);
     xhci_debug(" slots=");
     xhci_debug_hex(max_slots);
     xhci_debug(" cs=");
     xhci_debug_hex(c->cs);
-    xhci_debug(" RTSOFF=0x");
+    xhci_debug(" RTSOFF=");
     xhci_debug_hex(rts_off);
-    xhci_debug(" DBOFF=0x");
+    xhci_debug(" DBOFF=");
     xhci_debug_hex(db_off);
     xhci_debug("\n");
 
@@ -1416,7 +1456,7 @@ static void setup_controller(xhci_ctrl_t* c) {
 
     /* command ring: link TRB at the end, producer cycle state = 1 */
     memzero(c->cmd_ring, sizeof(c->cmd_ring));
-    c->cmd_ring[CMD_RING_SIZE - 1].p1 = virt_to_phys(&c->cmd_ring[0]);
+    trb_set_ptr(&c->cmd_ring[CMD_RING_SIZE - 1], phys64(&c->cmd_ring[0]));
     c->cmd_ring[CMD_RING_SIZE - 1].control =
         (TRB_TYPE_LINK << TRB_TYPE_SHIFT) | TRB_TOGGLE_CYCLE | TRB_CYCLE;
     c->cmd_enqueue = 0;
@@ -1463,20 +1503,16 @@ static void setup_controller(xhci_ctrl_t* c) {
         c->portsc_snap[i] = 0;
     }
 
-    /* 64-bit registers are written low + high: controllers latch the
-     * ring/context base on the HIGH dword write. */
-    wr_ops(c, XHCI_DCBAAP, virt_to_phys(c->dcbaa));
-    wr_ops(c, XHCI_DCBAAP + 4, 0);
-    wr_ops(c, XHCI_CRCR, (virt_to_phys(c->cmd_ring) & ~0x3Fu) | 1u);  /* RCS=1 */
-    wr_ops(c, XHCI_CRCR + 4, 0);
+    /* 64-bit registers are written low + high with the real high dword of
+     * each DMA address, so nothing relies on buffers living below 4 GiB. */
+    wr64_reg(c->ops, XHCI_DCBAAP, phys64(c->dcbaa) & ~0x3FULL);
+    wr64_reg(c->ops, XHCI_CRCR, (phys64(c->cmd_ring) & ~0x3FULL) | 1ULL);
 
     wr_rts(c, XHCI_RTS_ERSTSZ(0), 1);
-    c->erst_entry[0] = virt_to_phys(c->evt_ring);
+    c->erst_entry[0] = phys64(c->evt_ring);
     c->erst_entry[1] = EVT_RING_SIZE;
-    wr_rts(c, XHCI_RTS_ERSTBA(0), (virt_to_phys(c->erst_entry) & ~0x3Fu));
-    wr_rts(c, XHCI_RTS_ERSTBA(0) + 4, 0);
-    wr_rts(c, XHCI_RTS_ERDP(0), (virt_to_phys(&c->evt_ring[0]) & ~0xFu));
-    wr_rts(c, XHCI_RTS_ERDP(0) + 4, 0);
+    wr64_reg(c->rts, XHCI_RTS_ERSTBA(0), phys64(c->erst_entry) & ~0x3FULL);
+    wr64_reg(c->rts, XHCI_RTS_ERDP(0), phys64(&c->evt_ring[0]) & ~0xFULL);
 
     wr_ops(c, XHCI_CONFIG, c->max_slots & 0xFFu);
     uint32 cmd = rd_ops(c, XHCI_USBCMD);
@@ -1524,21 +1560,23 @@ void usb_xhci_init(void) {
                 c->func = (uint8)func;
                 c->diag = 0;
                 c->bar = 0;
+                c->mmio = 0;
+                c->ops = 0;
+                c->rts = 0;
+                c->db = 0;
+                c->caplen = 0;
+                c->map_bytes = 0;
+                c->max_slots = 0;
+                c->max_ports = 0;
+                c->initialized = 0;
+                c->running = 0;
 
-                uint32 lo = pci_read_long((uint8)bus, (uint8)dev,
-                                          (uint8)func, 0x10);
-                if (lo & 0x1u) {
-                    c->diag |= DIAG_BAR;          /* I/O BAR: invalid */
+                uint64 bar = 0;
+                if (pci_read_bar64((uint8)bus, (uint8)dev, (uint8)func,
+                                   0, &bar) != 0) {
+                    c->diag |= DIAG_BAR;          /* I/O or invalid BAR */
                 } else {
-                    uint32 type = (lo >> 1) & 0x3u;
-                    uint64_t bar = (uint64_t)(lo & 0xFFFFFFF0u);
-                    if (type == 0x2u) {
-                        uint32 hi = pci_read_long((uint8)bus, (uint8)dev,
-                                                  (uint8)func, 0x14);
-                        bar |= ((uint64_t)hi << 32);
-                    }
                     c->bar = bar;
-                    if (bar == 0 || (bar >> 32) != 0) c->diag |= DIAG_BAR;
                 }
                 g_ctrl_count++;
             }
@@ -1609,6 +1647,14 @@ static void status_put_hex8(char* buf, uint32 size, uint32* pos, uint32 v) {
     }
 }
 
+static void status_put_hex64(char* buf, uint32 size, uint32* pos, uint64 v) {
+    static const char hex[] = "0123456789abcdef";
+    for (uint32 i = 0; i < 16; i++) {
+        uint32 shift = (15u - i) * 4u;
+        status_putc(buf, size, pos, hex[(v >> shift) & 0xFu]);
+    }
+}
+
 static void build_status_text(char* buf, uint32 size) {
     uint32 pos = 0;
     uint32 active = 0, rdy = 0, kbd = 0, mse = 0;
@@ -1654,6 +1700,8 @@ static void build_status_text(char* buf, uint32 size) {
         status_put_hex8(buf, size, &pos, c->last_sts);
         status_puts(buf, size, &pos, " CMD=0x");
         status_put_hex8(buf, size, &pos, c->last_cmd);
+        status_puts(buf, size, &pos, " BAR=0x");
+        status_put_hex64(buf, size, &pos, c->bar);
         status_puts(buf, size, &pos, " F=");
 
         char flags[16];
@@ -1763,6 +1811,7 @@ void usb_draw_status(void) {
     build_status_text(status_buf, sizeof(status_buf));
     if (!status_text_eq(status_buf, prev_buf)) {
         status_text_copy(prev_buf, status_buf, sizeof(prev_buf));
+        debug_print(status_buf);        /* mirror status changes to serial */
         desktop_set_dirty();
         return;                         /* desktop_draw will clear stale text */
     }

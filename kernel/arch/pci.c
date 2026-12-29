@@ -29,6 +29,36 @@ void pci_write_word(uint8 bus, uint8 slot, uint8 func, uint8 offset, uint16 valu
     outportl(PCI_CONFIG_DATA, data);
 }
 
+/* Read a memory BAR at bar_index (0..5) as a full 64-bit address.
+ * Handles 32-bit and 64-bit memory BAR types (the latter consumes the
+ * adjacent upper dword). Returns 0 on success, -1 for I/O or invalid BARs. */
+int pci_read_bar64(uint8 bus, uint8 slot, uint8 func, uint8 bar_index, uint64* base) {
+    if (!base || bar_index > 5) {
+        return -1;
+    }
+    uint8 offset = (uint8)(PCI_BAR0 + (uint8)(bar_index * 4u));
+    uint32 lo = pci_read_long(bus, slot, func, offset);
+    if (lo & 0x1u) {
+        return -1;                                  /* I/O space BAR */
+    }
+    uint32 type = (lo >> 1) & 0x3u;
+    uint64 bar = (uint64)(lo & 0xFFFFFFF0u);
+    if (type == 0x2u) {
+        if (bar_index >= 5) {
+            return -1;                              /* no room for upper dword */
+        }
+        uint32 hi = pci_read_long(bus, slot, func, (uint8)(offset + 4u));
+        bar |= ((uint64)hi << 32);
+    } else if (type != 0x0u) {
+        return -1;                                  /* reserved BAR type */
+    }
+    if (bar == 0) {
+        return -1;
+    }
+    *base = bar;
+    return 0;
+}
+
 int pci_find_device(uint16 vendor_id, uint16 device_id, pci_device_t* dev) {
     for (int bus = 0; bus < 256; bus++) {
         for (int slot = 0; slot < 32; slot++) {
