@@ -26,7 +26,7 @@ void unmap_page(uint32_t virt_addr);
 uint32_t get_physical_addr(uint32_t virt_addr);
 
 // Memory info functions
-uint32_t memory_get_end(void);
+uint64_t memory_get_end(void);
 int memory_is_initialized(void);
 
 // Multiboot2 (UEFI/BIOS) boot path

@@ -4,6 +4,7 @@
 #include "idt.h"
 #include "isr.h"
 #include "memory.h"
+#include "pmm.h"
 #include "multiboot.h"
 #include "multiboot2.h"
 #include "xhci.h"
@@ -197,6 +198,14 @@ void kmain(uint64_t magic, void* boot_info) {
     } else {
         kernel_panic("Invalid multiboot magic");
     }
+
+    /* Step 1.8 gated PMM verification (compile with -DPMM_SELFTEST). */
+    pmm_dump();
+#ifdef PMM_SELFTEST
+    if (pmm_selftest() != 0) {
+        kernel_panic("PMM selftest failed");
+    }
+#endif
 
     paging_init();
     paging_enable();

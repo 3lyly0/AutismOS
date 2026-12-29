@@ -18,6 +18,7 @@
 #define MB2_TAG_END            0
 #define MB2_TAG_CMDLINE        1
 #define MB2_TAG_BOOTLOADER     2
+#define MB2_TAG_MODULE         3
 #define MB2_TAG_BASIC_MEMINFO  4
 #define MB2_TAG_MMAP           6
 #define MB2_TAG_FRAMEBUFFER    8
@@ -73,6 +74,15 @@ typedef struct {
     uint32 type;
     uint32 reserved;
 } __attribute__((packed)) mb2_mmap_entry_t;
+
+/* Boot module tag (type 3). Addresses are 32-bit per the MB2 spec. */
+typedef struct {
+    mb2_tag_t tag;
+    uint32 mod_start;
+    uint32 mod_end;
+    uint32 cmdline;
+    uint32 reserved;
+} __attribute__((packed)) mb2_module_tag_t;
 
 /* Access the total_size field without truncating the 64-bit info pointer. */
 #define MB2_INFO_TOTAL_SIZE(info) (((const mb2_info_t*)(info))->total_size)
