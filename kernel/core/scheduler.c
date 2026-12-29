@@ -336,7 +336,7 @@ void scheduler_get_stats(sched_stats_t* stats) {
 void scheduler_dump(void) {
     debug_print("\n=== Scheduler State ===\n");
     debug_print("Current task: 0x");
-    debug_print_hex((uint32_t)g_sched.current);
+    debug_print_hex64((uint64_t)(uintptr_t)g_sched.current);
     debug_print("\nTotal tasks: ");
     debug_print_hex(g_sched.stats.total_tasks);
     debug_print("\nReady tasks: ");
@@ -346,7 +346,7 @@ void scheduler_dump(void) {
     debug_print("\nContext switches: ");
     debug_print_hex(g_sched.stats.context_switches);
     debug_print("\nTimer ticks: ");
-    debug_print_hex((uint32_t)g_sched.ticks);
+    debug_print_hex64(g_sched.ticks);
     debug_print("\n");
     
     /* Show tasks by priority */
@@ -358,7 +358,7 @@ void scheduler_dump(void) {
             sched_task_t* t = g_sched.run_queues[prio];
             while (t) {
                 debug_print("0x");
-                debug_print_hex((uint32_t)t->task);
+                debug_print_hex64((uint64_t)(uintptr_t)t->task);
                 debug_print(" ");
                 t = t->next;
             }

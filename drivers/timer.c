@@ -24,9 +24,9 @@ uint64 timer_get_ticks(void) {
 }
 
 void sleep_ms(uint32 ms) {
-    uint32 eflags;
-    asm volatile("pushfl; popl %0" : "=r"(eflags));
-    if (!(eflags & 0x200)) {
+    uint64 rflags;
+    asm volatile("pushfq; popq %0" : "=r"(rflags));
+    if (!(rflags & 0x200)) {
         for (volatile uint32 i = 0; i < ms * 10000; i++) {
             asm volatile("pause");
         }

@@ -98,7 +98,13 @@ void mouse_handler(REGISTERS* r __attribute__((unused))) {
     
     // Read data byte
     uint8 data = inportb(MOUSE_DATA_PORT);
-    
+
+    // Drop a stray command ACK at packet boundary (e.g. leftover ACK from
+    // enabling streaming) so it cannot misalign the 3-byte packet stream.
+    if (g_mouse_driver.packet_index == 0 && data == 0xFA) {
+        return;
+    }
+
     // Accumulate packet
     g_mouse_driver.packet[g_mouse_driver.packet_index++] = data;
     
