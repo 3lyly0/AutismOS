@@ -3,115 +3,102 @@
 #include "video.h"
 #include "string.h"
 #include "kernel.h"
-
-// Page flags from memory.h
-#define PAGE_PRESENT    0x1
-#define PAGE_WRITE      0x2
-#define PAGE_USER       0x4
+#include "gdt.h"
 
 // User space allocator - simple bump allocator
 static void* user_heap_current = NULL;
 
+/* Ring-3 selectors: GDT index shifted left by 3, OR'd with RPL 3. */
+#define USER_SS_SEL ((GDT_USER_DATA_SEL) | 3)
+#define USER_CS_SEL ((GDT_USER_CODE_SEL) | 3)
+
 // Initialize user mode subsystem
 void usermode_init(void) {
-    user_heap_current = (void*)USER_SPACE_START;
+    user_heap_current = (void *)(uintptr_t)USER_SPACE_START;
     debug_print("User mode subsystem initialized\n");
     debug_print("User space: 0x");
-    debug_print_hex(USER_SPACE_START);
+    debug_print_hex64(USER_SPACE_START);
     debug_print(" - 0x");
-    debug_print_hex(USER_SPACE_END);
+    debug_print_hex64(USER_SPACE_END);
     debug_print("\n");
 }
 
 // Allocate user space memory
-void* allocate_user_memory(uint32 size) {
+void* allocate_user_memory(size_t size) {
     if (!user_heap_current) {
         kernel_panic("User mode not initialized");
     }
-    
-    // Align to page boundary
-    uint32 aligned_size = (size + 0xFFF) & ~0xFFF;
-    
-    void* result = user_heap_current;
-    user_heap_current = (void*)((uint32)user_heap_current + aligned_size);
-    
-    if ((uint32)user_heap_current > USER_SPACE_END) {
+    if (size == 0) {
+        return NULL;
+    }
+
+    // Align to page boundary (overflow-safe)
+    size_t aligned_size = (size + 0xFFF) & ~(size_t)0xFFF;
+    if (aligned_size < size) {
+        kernel_panic("User space allocation overflow");
+    }
+
+    uintptr_t start_addr = (uintptr_t)user_heap_current;
+    uintptr_t end_addr = start_addr + aligned_size;
+    if (end_addr < start_addr || end_addr > (uintptr_t)USER_SPACE_END) {
         kernel_panic("User space exhausted");
     }
-    
+
+    void* result = (void *)(uintptr_t)start_addr;
+    user_heap_current = (void *)(uintptr_t)end_addr;
+
     // Map pages as user-accessible using kernel page directory
     page_directory_t* kernel_dir = get_kernel_page_directory();
-    
-    // Allocate and map the pages with user permissions
-    uint32 start_addr = (uint32)result;
-    uint32 end_addr = (uint32)user_heap_current;
-    
-    for (uint32 addr = start_addr; addr < end_addr; addr += 0x1000) {
+
+    for (uintptr_t addr = start_addr; addr < end_addr; addr += 0x1000) {
         // Map to physical address (identity mapping for now)
-        map_page_in_directory(kernel_dir, addr, addr, PAGE_PRESENT | PAGE_WRITE | PAGE_USER);
-    }
-    
-    // Flush TLB for the affected pages
-    for (uint32 addr = start_addr; addr < end_addr; addr += 0x1000) {
+        if (map_page_in_directory(kernel_dir, (uint64_t)addr, (uint64_t)addr,
+                                  PAGE_PRESENT | PAGE_WRITE | PAGE_USER) != 0) {
+            kernel_panic("User page mapping failed");
+        }
         asm volatile("invlpg (%0)" :: "r"(addr) : "memory");
     }
-    
+
     // Clear the allocated memory (full aligned size to prevent memory leaks)
     memset(result, 0, aligned_size);
-    
+
     return result;
 }
 
 // Switch to user mode
-// This function sets up the stack and uses iret to switch to Ring 3
-void switch_to_user_mode(uint32 entry_point, uint32 user_stack) {
+// This function builds a 64-bit IRETQ frame and enters Ring 3.
+void switch_to_user_mode(uint64_t entry_point, uint64_t user_stack) {
     print("Switching to user mode...\n");
     print("Entry point: 0x");
-    print_hex(entry_point);
+    print_hex64(entry_point);
     print("\nUser stack: 0x");
-    print_hex(user_stack);
+    print_hex64(user_stack);
     print("\n");
-    
+
     // Disable interrupts during switch
     asm volatile("cli");
-    
-    // Set up user mode segments
-    // User data segment selector = 0x23 (GDT entry 4, RPL=3)
-    // User code segment selector = 0x1B (GDT entry 3, RPL=3)
-    
+
+    // 64-bit IRETQ frame (pushed high -> low): SS, RSP, RFLAGS, CS, RIP.
+    // Selectors come from the runtime GDT (gdt.h) with RPL=3.
     asm volatile(
-        // Set up data segments for user mode
-        "mov $0x23, %%ax\n"
-        "mov %%ax, %%ds\n"
-        "mov %%ax, %%es\n"
-        "mov %%ax, %%fs\n"
-        "mov %%ax, %%gs\n"
-        
-        // Push stack segment (SS) - user data segment
-        "pushl $0x23\n"
-        
-        // Push stack pointer (ESP)
-        "pushl %0\n"
-        
-        // Push EFLAGS with interrupts enabled
-        "pushfl\n"
-        "popl %%eax\n"
-        "orl $0x200, %%eax\n"  // Set IF flag
-        "pushl %%eax\n"
-        
-        // Push code segment (CS) - user code segment
-        "pushl $0x1B\n"
-        
-        // Push instruction pointer (EIP)
-        "pushl %1\n"
-        
-        // Execute iret to switch to Ring 3
-        "iret\n"
+        "movw %[uds], %%ax\n\t"
+        "mov %%ax, %%ds\n\t"
+        "mov %%ax, %%es\n\t"
+        "mov %%ax, %%fs\n\t"
+        "mov %%ax, %%gs\n\t"
+        "pushq %[uds]\n\t"
+        "pushq %[ustack]\n\t"
+        "pushq $0x202\n\t"
+        "pushq %[ucs]\n\t"
+        "pushq %[entry]\n\t"
+        "iretq\n\t"
         :
-        : "r"(user_stack), "r"(entry_point)
-        : "eax"
-    );
-    
+        : [uds] "i" (USER_SS_SEL),
+          [ucs] "i" (USER_CS_SEL),
+          [ustack] "m" (user_stack),
+          [entry] "m" (entry_point)
+        : "rax", "memory");
+
     // Should never reach here
     kernel_panic("Failed to switch to user mode");
 }

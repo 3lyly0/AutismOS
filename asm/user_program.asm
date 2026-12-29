@@ -1,27 +1,21 @@
+[BITS 64]
 section .text
     global user_program_start
     global user_program_end
 
-; User mode program
-; This code runs in Ring 3 and makes syscalls
+; User mode program (64-bit scaffolding)
+; This code runs in Ring 3 and makes int 0x80 syscalls.
 user_program_start:
     ; First syscall - SYS_WRITE
-    ; Calculate address of msg1 relative to current position
-    call .get_eip
-.get_eip:
-    pop ebx                     ; EBX = current EIP
-    add ebx, msg1 - .get_eip    ; EBX = address of msg1
+    lea rbx, [rel msg1]         ; RBX = address of msg1 (RIP-relative)
     mov eax, 1                  ; syscall number
     int 0x80                    ; make syscall
-    
-    ; Second syscall
-    call .get_eip2
-.get_eip2:
-    pop ebx
-    add ebx, msg2 - .get_eip2
+
+    ; Second syscall - SYS_WRITE
+    lea rbx, [rel msg2]         ; RBX = address of msg2 (RIP-relative)
     mov eax, 1
     int 0x80
-    
+
     ; Loop forever
 .loop:
     jmp .loop

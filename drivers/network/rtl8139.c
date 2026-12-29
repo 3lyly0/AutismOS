@@ -44,6 +44,19 @@ static inline void w32(uint16 r, uint32 v){ outportl(io_base + r, v); }
 
 static uint8 rx_buffer_raw[RTL8139_RX_BUF_SIZE + 16] __attribute__((aligned(16)));
 
+/* RTL8139 RX/TX address registers are 32-bit hardware DMA fields.  Resolve the
+ * full 64-bit physical address and reject buffers outside the 32-bit window. */
+static int rtl8139_dma_addr(const void *ptr, uint32 *out) {
+    if (!ptr || !out) {
+        return -1;
+    }
+    uint64_t phys = virt_to_phys((uint64_t)(uintptr_t)ptr);
+    if (phys == 0 || phys > 0xFFFFFFFFULL) {
+        return -1;
+    }
+    *out = (uint32)phys;
+    return 0;
+}
 
 void rtl8139_set_receive_callback(void (*cb)(uint8*, uint16)) {
     receive_callback = cb;
@@ -85,11 +98,28 @@ void rtl8139_init(void) {
 
     rx_buffer = rx_buffer_raw;
     memset(rx_buffer, 0, RTL8139_RX_BUF_SIZE + 16);
-    w32(REG_RXBUF, (uint32)rx_buffer);
-
+    uint32 rx_phys = 0;
+    if (rtl8139_dma_addr(rx_buffer, &rx_phys) != 0) {
+        rx_buffer = NULL;
+        io_base = 0;
+        return;
+    }
+    w32(REG_RXBUF, rx_phys);
 
     for (int i = 0; i < 4; i++) {
         tx_buffers[i] = (uint8*)kmalloc(RTL8139_TX_BUF_SIZE);
+        uint32 tx_phys = 0;
+        if (!tx_buffers[i] || rtl8139_dma_addr(tx_buffers[i], &tx_phys) != 0) {
+            for (int j = 0; j <= i; j++) {
+                if (tx_buffers[j]) {
+                    kfree(tx_buffers[j]);
+                    tx_buffers[j] = NULL;
+                }
+            }
+            rx_buffer = NULL;
+            io_base = 0;
+            return;
+        }
     }
 
     /* RX/TX config */
@@ -109,9 +139,18 @@ int rtl8139_send_packet(const uint8* data, uint16 length) {
         return -1;
     }
 
+    if (!tx_buffers[current_tx]) {
+        return -1;
+    }
+
+    uint32 tx_phys = 0;
+    if (rtl8139_dma_addr(tx_buffers[current_tx], &tx_phys) != 0) {
+        return -1;
+    }
+
     memcpy(tx_buffers[current_tx], data, length);
 
-    w32(REG_TXADDR0   + current_tx * 4, (uint32)tx_buffers[current_tx]);
+    w32(REG_TXADDR0   + current_tx * 4, tx_phys);
     w32(REG_TXSTATUS0 + current_tx * 4, length);
 
     current_tx = (current_tx + 1) & 3;

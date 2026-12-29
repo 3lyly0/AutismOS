@@ -6,9 +6,9 @@
 // Shared memory region structure
 typedef struct shm_region {
     uint32 id;                    // Shared memory region ID
-    uint32 size;                  // Size in bytes
+    size_t size;                  // Size in bytes (64-bit safe)
     void* kernel_vaddr;           // Kernel virtual address
-    uint32 phys_addr;             // Physical address of the region
+    phys_addr_t phys_addr;        // Physical address of the region (64-bit)
     uint32 owner_pid;             // PID of the process that created it
     uint32 ref_count;             // Number of processes mapping this region
     struct shm_region* next;      // Next region in list
@@ -24,7 +24,7 @@ typedef struct framebuffer {
 
 // Shared memory management functions
 void shm_init(void);
-uint32 shm_create(uint32 size);
+uint32 shm_create(size_t size);
 int shm_map(uint32 shm_id, void** vaddr_out);
 int shm_unmap(uint32 shm_id);
 shm_region_t* shm_find_by_id(uint32 shm_id);

@@ -20,7 +20,7 @@ CP = cp -f
 
 ASM_FLAGS = -f elf64
 CC_FLAGS = $(INCLUDE) -m64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-builtin -Wall -Wextra -Werror
-LD_FLAGS = -m elf_x86_64 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
+LD_FLAGS = -m elf_x86_64 -z max-page-size=0x1000 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
 
 
 TARGET=autismos.bin

@@ -8,37 +8,59 @@
 #include "task.h"
 #include "shm.h"
 
-// Helper function to validate pointer is accessible
-// For now, we just check it's not NULL and is aligned
-// In a full implementation, this would check page tables
-static inline int is_valid_pointer(void* ptr, uint32 size) {
-    if (!ptr) return 0;  // NULL pointer
-    uint32 addr = (uint32)ptr;
-    // Check alignment for message_t (should be 4-byte aligned)
-    if (addr % 4 != 0) return 0;
-    // Basic sanity check - not in first page (NULL dereference protection)
-    if (addr < 0x1000) return 0;
-    // Check it doesn't overflow
-    if (addr + size < addr) return 0;  // Overflow
-    return 1;  // Appears valid
+/* Lower-half canonical user address limit: addresses below 2^47 are canonical
+ * when upper bits are zero. */
+#define USER_CANONICAL_LIMIT 0x0000800000000000ULL
+
+static inline int is_canonical_user_addr(uintptr_t addr) {
+    return addr < (uintptr_t)USER_CANONICAL_LIMIT;
+}
+
+/* Validate that [ptr, ptr+size) lies entirely inside the user address window. */
+static int is_user_range(const void *ptr, size_t size) {
+    if (!ptr) {
+        return 0;
+    }
+    uintptr_t addr = (uintptr_t)ptr;
+    if (!is_canonical_user_addr(addr)) {
+        return 0;
+    }
+    if (addr < (uintptr_t)USER_SPACE_START || addr >= (uintptr_t)USER_SPACE_END) {
+        return 0;
+    }
+    if (size > (size_t)((uintptr_t)USER_SPACE_END - addr)) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Validate a user pointer, its range, and optional power-of-two alignment. */
+static inline int is_valid_pointer(const void *ptr, size_t size, size_t align) {
+    if (!is_user_range(ptr, size)) {
+        return 0;
+    }
+    if (align && (((uintptr_t)ptr & (align - 1)) != 0)) {
+        return 0;
+    }
+    return 1;
 }
 
 // Syscall handler - called when user mode executes int 0x80
 void syscall_handler(REGISTERS *regs) {
     // Get current process for context
     process_t* current = process_get_current();
-    
-    // Get syscall number from EAX
-    uint32 syscall_num = regs->eax;
-    
+
+    // Get syscall number from RAX
+    uint64_t syscall_num = regs->rax;
+
     switch (syscall_num) {
         case SYS_WRITE: {
             // SYS_WRITE: Print a string
-            // EBX = pointer to string
-            char *str = (char *)regs->ebx;
-            
+            // RBX = pointer to string
+            char *str = (char *)(uintptr_t)regs->rbx;
+
             // Validate pointer is in user space
-            if ((uint32)str < USER_SPACE_START || (uint32)str >= USER_SPACE_END) {
+            if (!is_user_range(str, 1)) {
                 print("Syscall error: Invalid pointer (PID=");
                 if (current) {
                     print_hex(current->pid);
@@ -46,161 +68,161 @@ void syscall_handler(REGISTERS *regs) {
                     print("?");
                 }
                 print(")\n");
-                regs->eax = -1;
+                regs->rax = (uint64_t)-1;
                 return;
             }
-            
+
             // Additional safety: limit string length to prevent reading past user space
-            uint32 max_len = USER_SPACE_END - (uint32)str;
+            size_t max_len = (size_t)((uintptr_t)USER_SPACE_END - (uintptr_t)str);
             if (max_len > 1024) max_len = 1024;  // Reasonable limit
-            
+
             // Print with length check
-            for (uint32 i = 0; i < max_len && str[i] != '\0'; i++) {
+            for (size_t i = 0; i < max_len && str[i] != '\0'; i++) {
                 char c[2] = {str[i], '\0'};
                 print(c);
             }
-            
-            regs->eax = 0; // Return success
+
+            regs->rax = 0; // Return success
             break;
         }
-        
+
         case SYS_SEND: {
             // SYS_SEND: Send IPC message to another process
-            // EBX = target PID
-            // ECX = pointer to message_t structure
-            uint32 target_pid = regs->ebx;
-            message_t* msg = (message_t*)regs->ecx;
-            
+            // RBX = target PID
+            // RCX = pointer to message_t structure
+            uint32 target_pid = (uint32)regs->rbx;
+            message_t* msg = (message_t *)(uintptr_t)regs->rcx;
+
             // Validate pointer before dereferencing
-            if (!is_valid_pointer(msg, sizeof(message_t))) {
-                regs->eax = -1;  // Invalid pointer
+            if (!is_valid_pointer(msg, sizeof(message_t), 4)) {
+                regs->rax = (uint64_t)-1;  // Invalid pointer
                 break;
             }
-            
+
             // Find target process
             process_t* target = process_find_by_pid(target_pid);
             if (!target) {
-                regs->eax = -1;  // Process not found
+                regs->rax = (uint64_t)-1;  // Process not found
                 break;
             }
-            
+
             // Set sender PID
             msg->sender_pid = current ? current->pid : 0;
-            
+
             // Enqueue message to target's inbox
             int result = message_queue_enqueue(&target->inbox, msg);
-            
+
             // Wake up target if it's waiting for messages
-            if (result == 0 && target->main_thread && 
+            if (result == 0 && target->main_thread &&
                 target->main_thread->state == TASK_WAITING) {
                 target->main_thread->state = TASK_READY;
             }
-            
-            regs->eax = result;  // 0 on success, -1 if queue full
+
+            regs->rax = (uint64_t)(int64_t)result;  // 0 on success, -1 if queue full
             break;
         }
-        
+
         case SYS_RECV: {
             // SYS_RECV: Receive IPC message (blocking)
-            // EBX = pointer to message_t structure to fill
-            message_t* msg = (message_t*)regs->ebx;
-            
+            // RBX = pointer to message_t structure to fill
+            message_t* msg = (message_t *)(uintptr_t)regs->rbx;
+
             // Validate pointer before writing to it
-            if (!is_valid_pointer(msg, sizeof(message_t))) {
-                regs->eax = -1;  // Invalid pointer
+            if (!is_valid_pointer(msg, sizeof(message_t), 4)) {
+                regs->rax = (uint64_t)-1;  // Invalid pointer
                 break;
             }
-            
+
             if (!current) {
-                regs->eax = -1;
+                regs->rax = (uint64_t)-1;
                 break;
             }
-            
+
             // Try to dequeue a message
             int result = message_queue_dequeue(&current->inbox, msg);
-            
+
             if (result == 0) {
                 // Message received
-                regs->eax = 0;
+                regs->rax = 0;
             } else {
                 // No message available - block the task
                 if (current->main_thread) {
                     current->main_thread->state = TASK_WAITING;
                 }
-                regs->eax = -1;  // Will be retried when task wakes
+                regs->rax = (uint64_t)-1;  // Will be retried when task wakes
             }
             break;
         }
-        
+
         case SYS_POLL: {
             // SYS_POLL: Check for IPC message (non-blocking)
-            // EBX = pointer to message_t structure to fill
-            message_t* msg = (message_t*)regs->ebx;
-            
+            // RBX = pointer to message_t structure to fill
+            message_t* msg = (message_t *)(uintptr_t)regs->rbx;
+
             // Validate pointer before writing to it
-            if (!is_valid_pointer(msg, sizeof(message_t))) {
-                regs->eax = -1;  // Invalid pointer
+            if (!is_valid_pointer(msg, sizeof(message_t), 4)) {
+                regs->rax = (uint64_t)-1;  // Invalid pointer
                 break;
             }
-            
+
             if (!current) {
-                regs->eax = -1;
+                regs->rax = (uint64_t)-1;
                 break;
             }
-            
+
             // Try to dequeue a message (non-blocking)
             int result = message_queue_dequeue(&current->inbox, msg);
-            regs->eax = result;  // 0 if message received, -1 if no message
+            regs->rax = (uint64_t)(int64_t)result;  // 0 if message received, -1 if no message
             break;
         }
-        
+
         case SYS_SHM_CREATE: {
             // SYS_SHM_CREATE: Create a shared memory region
-            // EBX = size in bytes
-            uint32 size = regs->ebx;
-            
+            // RBX = size in bytes
+            size_t size = (size_t)regs->rbx;
+
             // Create the shared memory region
             uint32 shm_id = shm_create(size);
-            regs->eax = shm_id;  // Return shared memory ID, or 0 on failure
+            regs->rax = (uint64_t)shm_id;  // Return shared memory ID, or 0 on failure
             break;
         }
-        
+
         case SYS_SHM_MAP: {
             // SYS_SHM_MAP: Map a shared memory region
-            // EBX = shared memory ID
-            // ECX = pointer to store virtual address
-            uint32 shm_id = regs->ebx;
-            void** vaddr_out = (void**)regs->ecx;
-            
+            // RBX = shared memory ID
+            // RCX = pointer to store virtual address
+            uint32 shm_id = (uint32)regs->rbx;
+            void** vaddr_out = (void **)(uintptr_t)regs->rcx;
+
             // Validate output pointer
-            if (!is_valid_pointer(vaddr_out, sizeof(void*))) {
-                regs->eax = -1;  // Invalid pointer
+            if (!is_valid_pointer(vaddr_out, sizeof(void*), sizeof(void*))) {
+                regs->rax = (uint64_t)-1;  // Invalid pointer
                 break;
             }
-            
+
             // Map the shared memory region
             int result = shm_map(shm_id, vaddr_out);
-            regs->eax = result;  // 0 on success, -1 on failure
+            regs->rax = (uint64_t)(int64_t)result;  // 0 on success, -1 on failure
             break;
         }
-        
+
         case SYS_SHM_UNMAP: {
             // SYS_SHM_UNMAP: Unmap a shared memory region
-            // EBX = shared memory ID
-            uint32 shm_id = regs->ebx;
-            
+            // RBX = shared memory ID
+            uint32 shm_id = (uint32)regs->rbx;
+
             // Unmap the shared memory region
             int result = shm_unmap(shm_id);
-            regs->eax = result;  // 0 on success, -1 on failure
+            regs->rax = (uint64_t)(int64_t)result;  // 0 on success, -1 on failure
             break;
         }
-        
+
         default:
             // Unknown syscall
             print("Unknown syscall: ");
-            print_hex(syscall_num);
+            print_hex64(syscall_num);
             print("\n");
-            regs->eax = -1; // Return error
+            regs->rax = (uint64_t)-1; // Return error
             break;
     }
 }

@@ -61,7 +61,7 @@ typedef struct sched_task {
     sched_state_t state;        /* Current state */
     uint32_t time_slice;        /* Remaining time slice */
     uint32_t total_cpu_time;    /* Total CPU time used */
-    uint32_t wake_time;         /* Wake time for sleeping tasks */
+    uint64_t wake_time;         /* Wake time for sleeping tasks */
     void* wait_data;            /* Data for wait condition */
     struct sched_task* next;    /* Next task in queue */
     struct sched_task* prev;    /* Previous task in queue */

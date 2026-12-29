@@ -74,10 +74,11 @@ static void gfx_draw_window_to_screen(gfx_window_t* win) {
     uint32_t content_w = win->width - 4;
     uint32_t content_h = win->height - 24;
     
+    size_t win_pixels = (size_t)win->width * (size_t)win->height;
     for (uint32_t y = 0; y < content_h; y++) {
         for (uint32_t x = 0; x < content_w; x++) {
-            uint32_t buf_idx = y * content_w + x;
-            if (buf_idx < win->width * win->height) {
+            size_t buf_idx = (size_t)y * (size_t)content_w + (size_t)x;
+            if (buf_idx < win_pixels) {
                 draw_pixel(win->x + 2 + x, content_y + y, win->buffer[buf_idx]);
             }
         }
@@ -94,8 +95,13 @@ static void handle_create_window(gfx_message_t* msg, gfx_response_t* resp) {
         return;
     }
     
-    /* Allocate window buffer */
-    uint32_t buf_size = req->width * req->height;
+    /* Allocate window buffer (64-bit safe size computation) */
+    size_t buf_size = (size_t)req->width * (size_t)req->height;
+    if (req->width == 0 || req->height == 0 ||
+        buf_size / (size_t)req->width != (size_t)req->height) {
+        resp->result = GFX_ERR_INVALID_PARAM;
+        return;
+    }
     win->buffer = (uint8_t*)kmalloc(buf_size);
     if (!win->buffer) {
         resp->result = GFX_ERR_OUT_OF_MEMORY;
@@ -174,7 +180,7 @@ static void handle_draw_rect(gfx_message_t* msg, gfx_response_t* resp, int fille
                 y != ry && y != ry + req->height - 1) {
                 continue;
             }
-            win->buffer[y * win->width + x] = req->color;
+            win->buffer[(size_t)y * (size_t)win->width + (size_t)x] = req->color;
         }
     }
     
@@ -199,7 +205,7 @@ static void handle_draw_text(gfx_message_t* msg, gfx_response_t* resp) {
     for (const char* c = req->text; *c && x < win->width - 6; c++) {
         /* Write character directly to buffer (simplified) */
         if (y < win->height - 8) {
-            win->buffer[y * win->width + x] = req->color;
+            win->buffer[(size_t)y * (size_t)win->width + (size_t)x] = req->color;
         }
         x += 6;
     }
@@ -256,7 +262,8 @@ static void process_message(gfx_message_t* msg, gfx_response_t* resp) {
         case GFX_MSG_CLEAR: {
             gfx_window_t* win = find_window(msg->data.rect.window_id);
             if (win && win->buffer) {
-                memset(win->buffer, msg->data.rect.color, win->width * win->height);
+                memset(win->buffer, msg->data.rect.color,
+                       (size_t)win->width * (size_t)win->height);
                 win->damaged = 1;
             }
             break;

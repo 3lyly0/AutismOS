@@ -1,4 +1,13 @@
 ENTRY(_start)
+OUTPUT_FORMAT(elf64-x86-64)
+OUTPUT_ARCH(i386:x86-64)
+
+PHDRS
+{
+    text   PT_LOAD FLAGS(5); /* PF_R | PF_X */
+    rodata PT_LOAD FLAGS(4); /* PF_R */
+    data   PT_LOAD FLAGS(6); /* PF_R | PF_W */
+}
 
 SECTIONS
 {
@@ -8,32 +17,49 @@ SECTIONS
 
     .text ALIGN(4096) : {
         __kernel_text_section_start = .;
-        code = .; _code = .; __code = .;
         KEEP(*(.multiboot2))
         *(.text*)
         __kernel_text_section_end = .;
-    }
+    } :text
 
     .rodata ALIGN(4096) : {
         __kernel_rodata_section_start = .;
-        rodata = .; _rodata = .; __rodata = .;
         *(.rodata*)
         __kernel_rodata_section_end = .;
-    }
+    } :rodata
 
     .data ALIGN(4096) : {
         __kernel_data_section_start = .;
-        data = .; _data = .; __data = .;
         *(.data*)
         __kernel_data_section_end = .;
-    }
+    } :data
 
-    .bss ALIGN(4096) : {
+    .bss ALIGN(4096) (NOLOAD) : {
         __kernel_bss_section_start = .;
-        bss = .; _bss = .; __bss = .;
         *(COMMON)
         *(.bss*)
+        . = ALIGN(4096);
         __kernel_bss_section_end = .;
+    } :data
+
+    /* Discard host/toolchain metadata and unwind/comment notes so no orphan
+     * sections are emitted past __kernel_section_end. */
+    /DISCARD/ : {
+        *(.comment)
+        *(.note*)
+        *(.eh_frame*)
+        *(.gnu*)
+        *(.hash)
+        *(.dynamic)
+        *(.dynsym)
+        *(.dynstr)
+        *(.rela*)
+        *(.got*)
+        *(.plt*)
+        *(.init_array*)
+        *(.fini_array*)
+        *(.ctors*)
+        *(.dtors*)
     }
 
     . = ALIGN(4096);

@@ -253,7 +253,7 @@ void scheduler_sleep(uint32_t ms) {
     
     uint64_t wake_tick = g_sched.ticks + scheduler_ms_to_ticks(ms);
     g_sched.current->state = SCHED_STATE_SLEEPING;
-    g_sched.current->wake_time = (uint32_t)wake_tick;
+    g_sched.current->wake_time = wake_tick;
     dequeue_task(g_sched.current);
     
     scheduler_yield();
@@ -267,7 +267,7 @@ void scheduler_tick(void) {
     for (int i = 0; i < SCHED_MAX_TASKS; i++) {
         sched_task_t* stask = &g_sched.task_pool[i];
         if (stask->state == SCHED_STATE_SLEEPING && 
-            stask->wake_time <= (uint32_t)g_sched.ticks) {
+            stask->wake_time <= g_sched.ticks) {
             stask->state = SCHED_STATE_READY;
             stask->wake_time = 0;
             enqueue_task(stask);

@@ -39,40 +39,50 @@ shm_region_t* shm_find_by_id(uint32 shm_id) {
 
 // Create a new shared memory region
 // Returns: shared memory ID, or 0 on failure
-uint32 shm_create(uint32 size) {
+uint32 shm_create(size_t size) {
     if (size == 0 || size > 0x400000) {  // Max 4MB per region
         return 0;
     }
-    
+
+    // Align size up to page boundary (overflow-safe in size_t)
+    size_t page_size = 4096;
+    size_t aligned_size = (size + page_size - 1) & ~(page_size - 1);
+    if (aligned_size < size) {
+        return 0;
+    }
+
     // Allocate region structure
     shm_region_t* region = shm_alloc_region();
     if (!region) {
         return 0;
     }
-    
-    // Round size up to page boundary
-    uint32 page_size = 4096;
-    uint32 aligned_size = (size + page_size - 1) & ~(page_size - 1);
-    
+
     // Allocate contiguous memory from kernel heap instead of page allocator
     // This gives us the required contiguous block for larger allocations
     void* kernel_vaddr = kmalloc(aligned_size);
     if (!kernel_vaddr) {
         return 0;
     }
-    
+
     // Initialize the region
     region->id = next_shm_id++;
     region->size = aligned_size;
     region->kernel_vaddr = kernel_vaddr;
-    region->phys_addr = (uint32)kernel_vaddr;  // Identity mapped
+    /* Kernel heap is identity-mapped; resolve the full 64-bit physical address. */
+    region->phys_addr = virt_to_phys((uint64_t)(uintptr_t)kernel_vaddr);
+    if (region->phys_addr == 0) {
+        kfree(kernel_vaddr);
+        memset(region, 0, sizeof(*region));
+        next_shm_id--;
+        return 0;
+    }
     region->owner_pid = process_get_current() ? process_get_current()->pid : 0;
     region->ref_count = 0;
     region->next = NULL;
-    
+
     // Zero the memory
     memset(kernel_vaddr, 0, aligned_size);
-    
+
     return region->id;
 }
 
