@@ -143,7 +143,7 @@ CFG
 grub-mkimage -O i386-pc-eltorito -d "$GRUB_PC_DIR" -p '/boot/grub' \
     -o "$ISO_DIR/boot/grub/eltorito.img" \
     iso9660 biosdisk part_msdos multiboot multiboot2 normal configfile boot \
-    search search_fs_file all_video
+    search search_fs_file all_video test
 
 # ------------------------------------------------------- 4) Secure Boot files
 # 4a) MOK keypair (created once; keep MOK.key private, ship MOK.der in the ISO)
@@ -172,7 +172,7 @@ grub-mkimage -O x86_64-efi -d "$GRUB_EFI_DIR" -p '/EFI/BOOT/grub' \
     -c "$GRUB_EARLY" \
     -o "$GRUB_UNSIGNED" --disable-shim-lock --sbat "$SBAT_CSV" \
     iso9660 part_msdos multiboot multiboot2 normal configfile boot \
-    search search_fs_file all_video
+    search search_fs_file all_video test
 
 # 4d) sign grub with the MOK key
 sbsign --key "$MOK_KEY" --cert "$MOK_CERT" \
