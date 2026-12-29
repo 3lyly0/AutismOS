@@ -41,7 +41,7 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/widget.o $(BUILD)/theme.o
 
 
-.PHONY: all clean
+.PHONY: all clean probe64
 
 all: $(BUILD) $(OBJECTS)
 	$(LD) $(LD_FLAGS) -o $(TARGET) $(OBJECTS)
@@ -236,4 +236,26 @@ $(BUILD)/libgfx.o : $(LIB)/libgfx.c
 # Graphics server
 $(BUILD)/gfx_server.o : $(KERNEL)/graphics/gfx_server.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/graphics/gfx_server.c -o $(BUILD)/gfx_server.o
+
+# Standalone 64-bit long-mode boot probe (Step 1.2)
+PROBE64_BIN = $(BUILD)/probe64.bin
+PROBE64_ISO = $(BUILD)/probe64.iso
+PROBE64_ISODIR = $(BUILD)/probe64_isodir
+
+probe64: $(PROBE64_ISO)
+
+$(BUILD)/probe64.o : $(BOOT)/probe64.asm | $(BUILD)
+	$(NASM) -f elf64 $(BOOT)/probe64.asm -o $(BUILD)/probe64.o
+
+$(PROBE64_BIN) : $(BUILD)/probe64.o $(BOOT)/linker64.ld
+	$(LD) -m elf_x86_64 -z max-page-size=0x1000 -T $(BOOT)/linker64.ld -nostdlib -z noexecstack -o $(PROBE64_BIN) $(BUILD)/probe64.o
+	grub-file --is-x86-multiboot2 $(PROBE64_BIN)
+
+$(PROBE64_ISO) : $(PROBE64_BIN)
+	rm -rf $(PROBE64_ISODIR)
+	$(MKDIR) $(PROBE64_ISODIR)/boot/grub
+	$(CP) $(PROBE64_BIN) $(PROBE64_ISODIR)/boot/probe64.bin
+	printf 'set timeout=0\nset default=0\nmenuentry "AutismOS 64-bit probe" {\n\tmultiboot2 /boot/probe64.bin\n}\n' > $(PROBE64_ISODIR)/boot/grub/grub.cfg
+	$(GRUB) -o $(PROBE64_ISO) $(PROBE64_ISODIR)
+	rm -rf $(PROBE64_ISODIR)
 
