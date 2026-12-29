@@ -107,6 +107,7 @@
 #define KB_KEY_CTRL_C  ((char)0x03)
 
 void keyboard_init(void);
+void keyboard_process_scancode(int scancode);   /* shared PS/2 + USB HID entry */
 char kb_getchar(void);
 int kb_has_char(void);
 int readline_buf(char* buffer, int max_len, const char* prompt);

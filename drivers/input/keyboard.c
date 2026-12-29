@@ -88,10 +88,17 @@ char alternate_chars(char ch) {
 }
 
 void keyboard_handler(REGISTERS *r __attribute__((unused))) {
-    int scancode;
+    int scancode = get_scancode();
+    keyboard_process_scancode(scancode);
+}
 
+/*
+ * Process a set-1 scancode through the full translation pipeline.
+ * Shared by the PS/2 IRQ path and the USB HID keyboard driver, which
+ * translates HID usage IDs into set-1 scancodes and calls this.
+ */
+void keyboard_process_scancode(int scancode) {
     g_ch = 0;
-    scancode = get_scancode();
     
     // Handle extended scancode prefix (E0)
     if (scancode == 0xE0) {

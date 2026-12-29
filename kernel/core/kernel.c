@@ -6,6 +6,7 @@
 #include "memory.h"
 #include "multiboot.h"
 #include "multiboot2.h"
+#include "xhci.h"
 #include "graphics.h"
 #include "video.h"
 #include "keyboard.h"
@@ -82,6 +83,13 @@ static uint8 mb2_setup_graphics(uint32 mbi_addr) {
         if (tag->type == MB2_TAG_FRAMEBUFFER && !found_fb) {
             mb2_fb_tag_t* fb = (mb2_fb_tag_t*)tag_addr;
             if (fb->fb_type == 1 && (fb->bpp == 32 || fb->bpp == 24) && fb->addr != 0) {
+                debug_print("FB colors: R@");
+                debug_print_hex(fb->color_info[0]);
+                debug_print(" G@");
+                debug_print_hex(fb->color_info[2]);
+                debug_print(" B@");
+                debug_print_hex(fb->color_info[4]);
+                debug_print("\n");
                 debug_print("Framebuffer (MB2): ");
                 debug_print_hex((uint32)fb->width);
                 debug_print("x");
@@ -91,12 +99,15 @@ static uint8 mb2_setup_graphics(uint32 mbi_addr) {
                 debug_print(" @ 0x");
                 debug_print_hex((uint32)(fb->addr & 0xFFFFFFFF));
                 debug_print("\n");
-                graphics_init_framebuffer(
+                graphics_init_framebuffer_ex(
                     (uint32)(fb->addr & 0xFFFFFFFF),
                     fb->pitch,
                     fb->width,
                     fb->height,
-                    fb->bpp
+                    fb->bpp,
+                    fb->color_info[0],   /* red field position   (spec: pos, then mask size) */
+                    fb->color_info[2],   /* green field position */
+                    fb->color_info[4]    /* blue field position  */
                 );
                 found_fb = 1;
             }
@@ -200,6 +211,8 @@ void kmain(uint32 magic, void* boot_info) {
     
     task_init();
     process_init();
+    usb_xhci_init();
+
     // Initialize desktop
     desktop_init();
     desktop_activate();
@@ -212,6 +225,7 @@ void kmain(uint32 magic, void* boot_info) {
     // Input is handled via input_manager listeners, just need to draw
     for (;;) {
         desktop_draw();
+        usb_poll();
         asm volatile("hlt");
     }
 }

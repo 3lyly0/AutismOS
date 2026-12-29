@@ -108,37 +108,49 @@ void mouse_handler(REGISTERS* r __attribute__((unused))) {
     }
     g_mouse_driver.packet_index = 0;
     
+    mouse_process_report(g_mouse_driver.packet[0],
+                         g_mouse_driver.packet[1],
+                         g_mouse_driver.packet[2]);
+}
+
+/*
+ * Process one assembled PS/2-style mouse report (buttons byte, dx, dy).
+ * Shared by the PS/2 aux IRQ path and the USB HID mouse driver.
+ * bit 3 of b0 must be set (callers OR it in for USB reports).
+ */
+void mouse_process_report(uint8 b0, uint8 dx8, uint8 dy8) {
+    {
     // Validate packet: bit 3 of first byte should always be set
-    if (!(g_mouse_driver.packet[0] & MOUSE_PACKET_ALWAYS_1)) {
+    if (!(b0 & MOUSE_PACKET_ALWAYS_1)) {
         return;
     }
     
     // Ignore overflow packets (mouse moved too fast)
-    if (g_mouse_driver.packet[0] & (MOUSE_PACKET_X_OVERFLOW | MOUSE_PACKET_Y_OVERFLOW)) {
+    if (b0 & (MOUSE_PACKET_X_OVERFLOW | MOUSE_PACKET_Y_OVERFLOW)) {
         return;
     }
     
     // Extract button state
     mouse_button_t buttons = MOUSE_BUTTON_NONE;
-    if (g_mouse_driver.packet[0] & MOUSE_PACKET_LEFT_BTN) {
+    if (b0 & MOUSE_PACKET_LEFT_BTN) {
         buttons |= MOUSE_BUTTON_LEFT;
     }
-    if (g_mouse_driver.packet[0] & MOUSE_PACKET_RIGHT_BTN) {
+    if (b0 & MOUSE_PACKET_RIGHT_BTN) {
         buttons |= MOUSE_BUTTON_RIGHT;
     }
-    if (g_mouse_driver.packet[0] & MOUSE_PACKET_MIDDLE_BTN) {
+    if (b0 & MOUSE_PACKET_MIDDLE_BTN) {
         buttons |= MOUSE_BUTTON_MIDDLE;
     }
     
-    // Extract movement deltas (signed 9-bit values)
-    sint32 dx = g_mouse_driver.packet[1];
-    sint32 dy = g_mouse_driver.packet[2];
+    // Extract movement deltas (signed values)
+    sint32 dx = dx8;
+    sint32 dy = dy8;
     
     // Apply sign extension
-    if (g_mouse_driver.packet[0] & MOUSE_PACKET_X_SIGN) {
+    if (b0 & MOUSE_PACKET_X_SIGN) {
         dx |= 0xFFFFFF00;  // Sign extend to 32-bit
     }
-    if (g_mouse_driver.packet[0] & MOUSE_PACKET_Y_SIGN) {
+    if (b0 & MOUSE_PACKET_Y_SIGN) {
         dy |= 0xFFFFFF00;
     }
     
@@ -179,6 +191,7 @@ void mouse_handler(REGISTERS* r __attribute__((unused))) {
     // Post movement event (only if there's actual movement)
     if (dx != 0 || dy != 0) {
         input_post_mouse_move(dx, dy);
+    }
     }
 }
 

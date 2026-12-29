@@ -36,7 +36,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/rtl8139.o $(BUILD)/ethernet.o $(BUILD)/arp.o $(BUILD)/ip.o $(BUILD)/icmp.o $(BUILD)/tcp.o\
 		$(BUILD)/syscall_c.o $(BUILD)/usermode.o $(BUILD)/ux.o $(BUILD)/desktop.o $(BUILD)/kernel.o\
 		$(BUILD)/video.o $(BUILD)/graphics.o $(BUILD)/ui.o $(BUILD)/boot_animation.o $(BUILD)/disk.o $(BUILD)/sound.o $(BUILD)/timer.o\
-		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o\
+		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o \
+		$(BUILD)/usb_xhci.o \
 		$(BUILD)/widget.o $(BUILD)/theme.o
 
 
@@ -218,6 +219,9 @@ $(BUILD)/icmp.o : $(DRIVERS)/network/icmp.c
 $(BUILD)/tcp.o : $(DRIVERS)/network/tcp.c
 	$(CC) $(CC_FLAGS) -c $(DRIVERS)/network/tcp.c -o $(BUILD)/tcp.o
 
+
+$(BUILD)/usb_xhci.o : $(DRIVERS)/usb/xhci.c
+	$(CC) $(CC_FLAGS) -c $(DRIVERS)/usb/xhci.c -o $(BUILD)/usb_xhci.o
 
 $(BUILD)/string.o : $(LIB)/string.c
 	$(CC) $(CC_FLAGS) -c $(LIB)/string.c -o $(BUILD)/string.o
