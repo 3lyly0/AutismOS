@@ -3,8 +3,7 @@
 
 /*
  * Minimal Multiboot2 (spec 2.0) definitions.
- * Used when GRUB loads the kernel through the `multiboot2` command
- * (the UEFI boot path). The Multiboot1 path stays untouched for BIOS boot.
+ * Used by both BIOS and UEFI boot paths through the `multiboot2` command.
  */
 
 #include "types.h"
@@ -27,6 +26,12 @@
 #define MB2_MEMORY_AVAILABLE   1
 #define MB2_MEMORY_RESERVED    2
 
+/* Multiboot2 information block header: total_size + reserved */
+typedef struct {
+    uint32 total_size;
+    uint32 reserved;
+} __attribute__((packed)) mb2_info_t;
+
 /*
  * Information tags: type (u32), size (u32) — size includes this header.
  * Tags are 8-byte aligned and their size is always a multiple of 8.
@@ -35,6 +40,12 @@ typedef struct {
     uint32 type;
     uint32 size;
 } __attribute__((packed)) mb2_tag_t;
+
+/* Return the next 8-byte-aligned tag after `tag` using pointer-safe math. */
+static inline const mb2_tag_t* mb2_next_tag(const mb2_tag_t* tag) {
+    uintptr_t next = (uintptr_t)tag + (((uintptr_t)tag->size + 7u) & ~(uintptr_t)7u);
+    return (const mb2_tag_t*)next;
+}
 
 /* Framebuffer information tag (type 8) */
 typedef struct {
@@ -63,7 +74,7 @@ typedef struct {
     uint32 reserved;
 } __attribute__((packed)) mb2_mmap_entry_t;
 
-/* Multiboot2 information block: starts with total_size + reserved */
-#define MB2_INFO_TOTAL_SIZE(info_addr) (*((uint32*)(info_addr)))
+/* Access the total_size field without truncating the 64-bit info pointer. */
+#define MB2_INFO_TOTAL_SIZE(info) (((const mb2_info_t*)(info))->total_size)
 
 #endif

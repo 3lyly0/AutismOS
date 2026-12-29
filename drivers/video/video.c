@@ -76,18 +76,40 @@ void print(const char *str) {
     }
 }
 
-void print_hex(uint32_t num) {
-    char hex_chars[] = "0123456789ABCDEF";
-    char buffer[9];
-    buffer[8] = '\0';
+static void print_hex_digits(uint64_t num, int digits) {
+    static const char hex_chars[] = "0123456789ABCDEF";
+    char buffer[17];
 
-    for (int i = 7; i >= 0; i--) {
+    buffer[digits] = '\0';
+    for (int i = digits - 1; i >= 0; i--) {
         buffer[i] = hex_chars[num & 0xF];
         num >>= 4;
     }
 
     print("0x");
     print(buffer);
+}
+
+static void debug_print_hex_digits(uint64_t num, int digits) {
+    static const char hex_chars[] = "0123456789ABCDEF";
+    char buffer[17];
+
+    buffer[digits] = '\0';
+    for (int i = digits - 1; i >= 0; i--) {
+        buffer[i] = hex_chars[num & 0xF];
+        num >>= 4;
+    }
+
+    debug_print("0x");
+    debug_print(buffer);
+}
+
+void print_hex(uint32_t num) {
+    print_hex_digits((uint64_t)num, 8);
+}
+
+void print_hex64(uint64_t num) {
+    print_hex_digits(num, 16);
 }
 
 void debug_print(const char *str) {
@@ -101,15 +123,9 @@ void debug_print(const char *str) {
 }
 
 void debug_print_hex(uint32_t num) {
-    char hex_chars[] = "0123456789ABCDEF";
-    char buffer[9];
-    buffer[8] = '\0';
+    debug_print_hex_digits((uint64_t)num, 8);
+}
 
-    for (int i = 7; i >= 0; i--) {
-        buffer[i] = hex_chars[num & 0xF];
-        num >>= 4;
-    }
-
-    debug_print("0x");
-    debug_print(buffer);
+void debug_print_hex64(uint64_t num) {
+    debug_print_hex_digits(num, 16);
 }

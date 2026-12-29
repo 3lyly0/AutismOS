@@ -67,21 +67,35 @@ void timer_interrupt_handler(REGISTERS* r) {
  * the graphics backend and remember the memory map tag address.
  * Returns 1 when a usable linear framebuffer was found.
  */
-static uint8 mb2_setup_graphics(uint32 mbi_addr) {
+static uint8 mb2_setup_graphics(const void* mbi) {
     uint8 found_fb = 0;
 
+    if (!mbi) {
+        debug_print("No Multiboot2 info block\n");
+        return 0;
+    }
 
-    uint32 total_size = MB2_INFO_TOTAL_SIZE(mbi_addr);
-    uint32 tag_addr = mbi_addr + 8;      /* skip total_size + reserved */
+    const uint8_t* info = (const uint8_t*)mbi;
+    uint32 total_size = MB2_INFO_TOTAL_SIZE(info);
+    if (total_size < sizeof(mb2_info_t)) {
+        debug_print("Invalid Multiboot2 info size\n");
+        return 0;
+    }
 
-    while (tag_addr < mbi_addr + total_size) {
-        mb2_tag_t* tag = (mb2_tag_t*)tag_addr;
-        if (tag->type == MB2_TAG_END || tag->size == 0) {
+    const uint8_t* info_end = info + total_size;
+    const uint8_t* tag_ptr = info + sizeof(mb2_info_t);
+
+    while (tag_ptr + sizeof(mb2_tag_t) <= info_end) {
+        const mb2_tag_t* tag = (const mb2_tag_t*)tag_ptr;
+        if (tag->type == MB2_TAG_END || tag->size < sizeof(mb2_tag_t)) {
+            break;
+        }
+        if (tag_ptr + tag->size > info_end) {
             break;
         }
 
         if (tag->type == MB2_TAG_FRAMEBUFFER && !found_fb) {
-            mb2_fb_tag_t* fb = (mb2_fb_tag_t*)tag_addr;
+            const mb2_fb_tag_t* fb = (const mb2_fb_tag_t*)tag_ptr;
             if (fb->fb_type == 1 && (fb->bpp == 32 || fb->bpp == 24) && fb->addr != 0) {
                 debug_print("FB colors: R@");
                 debug_print_hex(fb->color_info[0]);
@@ -96,8 +110,8 @@ static uint8 mb2_setup_graphics(uint32 mbi_addr) {
                 debug_print_hex((uint32)fb->height);
                 debug_print("x");
                 debug_print_hex((uint32)fb->bpp);
-                debug_print(" @ 0x");
-                debug_print_hex((uint32)(fb->addr & 0xFFFFFFFF));
+                debug_print(" @ ");
+                debug_print_hex64(fb->addr);
                 debug_print("\n");
                 graphics_init_framebuffer_ex(
                     (uint32)(fb->addr & 0xFFFFFFFF),
@@ -113,7 +127,11 @@ static uint8 mb2_setup_graphics(uint32 mbi_addr) {
             }
         }
 
-        tag_addr = (tag_addr + tag->size + 7) & ~7UL;   /* tags are 8-byte aligned */
+        const mb2_tag_t* next = mb2_next_tag(tag);
+        if ((const uint8_t*)next <= tag_ptr) {
+            break;
+        }
+        tag_ptr = (const uint8_t*)next;
     }
 
     if (!found_fb) {
@@ -153,13 +171,12 @@ static void framebuffer_map_after_paging(void) {
     debug_print("\n");
 }
 
-void kmain(uint32 magic, void* boot_info) {
+void kmain(uint64_t magic, void* boot_info) {
     uint8 using_fb = 0;
     multiboot_info_t* mbi = (multiboot_info_t*)boot_info;
-    uint32 mbi2_addr = (uint32)boot_info;
 
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
-        using_fb = mb2_setup_graphics(mbi2_addr);
+        using_fb = mb2_setup_graphics(boot_info);
     }
 
     ux_init();
@@ -174,7 +191,7 @@ void kmain(uint32 magic, void* boot_info) {
     timer_init(1000);
 
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
-        memory_init_mb2(mbi2_addr);
+        memory_init_mb2(boot_info);
     } else if (magic == MULTIBOOT_MAGIC) {
         memory_init(mbi);
     } else {

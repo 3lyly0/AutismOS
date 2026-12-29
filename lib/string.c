@@ -5,13 +5,13 @@
 #include "io_ports.h"
 
 
-void *memset(void *dst, char c, uint32 n) {
+void *memset(void *dst, char c, size_t n) {
     char *temp = dst;
     for (; n != 0; n--) *temp++ = c;
     return dst;
 }
 
-void *memcpy(void *dst, const void *src, uint32 n) {
+void *memcpy(void *dst, const void *src, size_t n) {
     char *ret = dst;
     char *p = dst;
     const char *q = src;
@@ -20,7 +20,7 @@ void *memcpy(void *dst, const void *src, uint32 n) {
     return ret;
 }
 
-int memcmp(const void *s1, const void *s2, uint32 n) {
+int memcmp(const void *s1, const void *s2, size_t n) {
     const uint8 *p1 = (const uint8 *)s1;
     const uint8 *p2 = (const uint8 *)s2;
     while (n--) {
@@ -32,15 +32,15 @@ int memcmp(const void *s1, const void *s2, uint32 n) {
     return 0;
 }
 
-int strlen(const char *s) {
-    int len = 0;
+size_t strlen(const char *s) {
+    size_t len = 0;
     while (*s++)
         len++;
     return len;
 }
 
 int strcmp(const char *s1, const char *s2) {
-    int i = 0;
+    size_t i = 0;
 
     while ((s1[i] == s2[i])) {
         if (s2[i++] == 0)
@@ -56,10 +56,8 @@ char *strcpy(char *dst, const char *src) {
 }
 
 void strcat(char *dest, const char *src) {
-    char *end = (char *)dest + strlen(dest);
-    memcpy((void *)end, (void *)src, strlen(src));
-    end = end + strlen(src);
-    *end = '\0';
+    char *end = dest + strlen(dest);
+    memcpy((void *)end, (const void *)src, strlen(src) + 1);
 }
 
 int isspace(char c) {
@@ -113,8 +111,8 @@ void itoa(char *buf, int base, int d) {
     }
 }
 
-int strncmp(const char *s1, const char *s2, int n) {
-    for (int i = 0; i < n; i++) {
+int strncmp(const char *s1, const char *s2, size_t n) {
+    for (size_t i = 0; i < n; i++) {
         if (s1[i] != s2[i] || s1[i] == '\0' || s2[i] == '\0') {
             return (unsigned char)s1[i] - (unsigned char)s2[i];
         }
@@ -123,8 +121,8 @@ int strncmp(const char *s1, const char *s2, int n) {
 }
 
 
-char *strncpy(char *dest, const char *src, int n) {
-    int i;
+char *strncpy(char *dest, const char *src, size_t n) {
+    size_t i;
     for (i = 0; i < n && src[i] != '\0'; i++) {
         dest[i] = src[i];
     }

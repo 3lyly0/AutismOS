@@ -26,7 +26,8 @@ static inline kheap_block_t* data_to_block(void* ptr) {
 
 /* Check if a pointer is within heap bounds */
 static inline int is_in_heap(void* ptr) {
-    return ptr >= g_heap.heap_start && ptr < g_heap.heap_end;
+    uintptr_t p = (uintptr_t)ptr;
+    return p >= (uintptr_t)g_heap.heap_start && p < (uintptr_t)g_heap.heap_end;
 }
 
 /* Remove block from a list */
@@ -138,9 +139,9 @@ int kheap_init(void* start, size_t size) {
     }
     
     /* Align start address */
-    uint32_t aligned_start = ((uint32_t)start + KHEAP_BLOCK_SIZE - 1) & ~(KHEAP_BLOCK_SIZE - 1);
-    size_t aligned_size = size - (aligned_start - (uint32_t)start);
-    aligned_size &= ~(KHEAP_BLOCK_SIZE - 1);
+    uintptr_t aligned_start = ((uintptr_t)start + KHEAP_BLOCK_SIZE - 1) & ~(uintptr_t)(KHEAP_BLOCK_SIZE - 1);
+    size_t aligned_size = size - (aligned_start - (uintptr_t)start);
+    aligned_size &= ~(size_t)(KHEAP_BLOCK_SIZE - 1);
     
     /* Initialize heap state */
     g_heap.heap_start = (void*)aligned_start;
@@ -164,9 +165,9 @@ int kheap_init(void* start, size_t size) {
     g_heap.initialized = 1;
     
     debug_print("kheap: initialized at 0x");
-    debug_print_hex(aligned_start);
+    debug_print_hex64((uint64_t)aligned_start);
     debug_print(" size ");
-    debug_print_hex(aligned_size);
+    debug_print_hex64((uint64_t)aligned_size);
     debug_print(" bytes\n");
     
     return 0;
@@ -184,7 +185,7 @@ void* kmalloc(size_t size) {
     kheap_block_t* block = find_best_fit(size);
     if (!block) {
         debug_print("kheap: out of memory for size ");
-        debug_print_hex(size);
+        debug_print_hex64((uint64_t)size);
         debug_print("\n");
         return NULL;
     }
@@ -363,26 +364,26 @@ int kheap_check_integrity(void) {
 void kheap_dump(void) {
     debug_print("\n=== Kernel Heap Dump ===\n");
     debug_print("Start: 0x");
-    debug_print_hex((uint32_t)g_heap.heap_start);
+    debug_print_hex64((uint64_t)(uintptr_t)g_heap.heap_start);
     debug_print(" End: 0x");
-    debug_print_hex((uint32_t)g_heap.heap_end);
+    debug_print_hex64((uint64_t)(uintptr_t)g_heap.heap_end);
     debug_print("\nTotal: ");
-    debug_print_hex(g_heap.total_size);
+    debug_print_hex64((uint64_t)g_heap.total_size);
     debug_print(" Allocated: ");
-    debug_print_hex(g_heap.total_allocated);
+    debug_print_hex64((uint64_t)g_heap.total_allocated);
     debug_print("\nAllocs: ");
-    debug_print_hex(g_heap.num_allocs);
+    debug_print_hex64((uint64_t)g_heap.num_allocs);
     debug_print(" Frees: ");
-    debug_print_hex(g_heap.num_frees);
+    debug_print_hex64((uint64_t)g_heap.num_frees);
     debug_print("\n");
     
     debug_print("Free blocks:\n");
     kheap_block_t* block = g_heap.free_list;
     while (block) {
         debug_print("  0x");
-        debug_print_hex((uint32_t)block);
+        debug_print_hex64((uint64_t)(uintptr_t)block);
         debug_print(" size ");
-        debug_print_hex(block->size);
+        debug_print_hex64((uint64_t)block->size);
         debug_print("\n");
         block = block->next;
     }
@@ -391,9 +392,9 @@ void kheap_dump(void) {
     block = g_heap.used_list;
     while (block) {
         debug_print("  0x");
-        debug_print_hex((uint32_t)block);
+        debug_print_hex64((uint64_t)(uintptr_t)block);
         debug_print(" size ");
-        debug_print_hex(block->size);
+        debug_print_hex64((uint64_t)block->size);
         debug_print("\n");
         block = block->next;
     }

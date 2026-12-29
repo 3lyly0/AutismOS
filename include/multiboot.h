@@ -3,6 +3,12 @@
 
 #include "types.h"
 
+/*
+ * Legacy Multiboot1 definitions kept for source compatibility only.
+ * The kernel boots exclusively through Multiboot2; the 32-bit address
+ * fields below are per the Multiboot1 specification and must be widened
+ * through uintptr_t before dereferencing.
+ */
 #define MULTIBOOT_MAGIC 0x2BADB002
 
 typedef struct {
@@ -39,6 +45,6 @@ typedef struct {
 #define MULTIBOOT_MEMORY_AVAILABLE 1
 #define MULTIBOOT_MEMORY_RESERVED  2
 
-void multiboot_parse_memory_map(multiboot_info_t *mbi);
+void multiboot_parse_memory_map(const multiboot_info_t *mbi);
 
 #endif

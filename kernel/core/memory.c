@@ -45,7 +45,7 @@ static uint8_t memory_initialized = 0;
 static uint8_t paging_initialized = 0;
 
 
-void multiboot_parse_memory_map(multiboot_info_t *mbi) {
+void multiboot_parse_memory_map(const multiboot_info_t *mbi) {
     if (!(mbi->flags & (1 << 6))) {
         debug_print("Memory map not available from bootloader\n");
         return;
@@ -53,16 +53,15 @@ void multiboot_parse_memory_map(multiboot_info_t *mbi) {
 
     debug_print("\n=== Memory Map ===\n");
     
-    multiboot_mmap_entry_t *mmap = (multiboot_mmap_entry_t *)mbi->mmap_addr;
-    multiboot_mmap_entry_t *mmap_end = (multiboot_mmap_entry_t *)(mbi->mmap_addr + mbi->mmap_length);
+    uintptr_t mmap_addr = (uintptr_t)mbi->mmap_addr;
+    uintptr_t mmap_end_addr = mmap_addr + mbi->mmap_length;
+    multiboot_mmap_entry_t *mmap = (multiboot_mmap_entry_t *)mmap_addr;
     
-    while (mmap < mmap_end) {
+    while ((uintptr_t)mmap < mmap_end_addr) {
         debug_print("Base: 0x");
-        debug_print_hex((uint32_t)(mmap->base_addr >> 32));
-        debug_print_hex((uint32_t)(mmap->base_addr & 0xFFFFFFFF));
+        debug_print_hex64(mmap->base_addr);
         debug_print(" Length: 0x");
-        debug_print_hex((uint32_t)(mmap->length >> 32));
-        debug_print_hex((uint32_t)(mmap->length & 0xFFFFFFFF));
+        debug_print_hex64(mmap->length);
         debug_print(" Type: ");
         
         if (mmap->type == MULTIBOOT_MEMORY_AVAILABLE) {
@@ -75,17 +74,17 @@ void multiboot_parse_memory_map(multiboot_info_t *mbi) {
             debug_print("Reserved\n");
         }
         
-        mmap = (multiboot_mmap_entry_t *)((uint32_t)mmap + mmap->size + sizeof(mmap->size));
+        mmap = (multiboot_mmap_entry_t *)((uintptr_t)mmap + mmap->size + sizeof(mmap->size));
     }
     
     debug_print("Detected memory end: 0x");
-    debug_print_hex(memory_end);
+    debug_print_hex64(memory_end);
     debug_print("\n");
     debug_print("Kernel start: 0x");
-    debug_print_hex((uint32_t)&__kernel_section_start);
+    debug_print_hex64((uintptr_t)&__kernel_section_start);
     debug_print("\n");
     debug_print("Kernel end: 0x");
-    debug_print_hex((uint32_t)&__kernel_section_end);
+    debug_print_hex64((uintptr_t)&__kernel_section_end);
     debug_print("\n\n");
 }
 
@@ -114,7 +113,7 @@ void *get_free_page() {
     for (int i = 1; i < TOTAL_PAGES; i++) {
         if (!is_page_used(i)) {
             set_page_used(i);
-            return (void *)(i * PAGE_SIZE);
+            return (void *)(uintptr_t)((size_t)i * PAGE_SIZE);
         }
     }
     return NULL;
@@ -136,7 +135,7 @@ void *allocate_page() {
 }
 
 void free_page(void *ptr) {
-    size_t page = (size_t)ptr / PAGE_SIZE;
+    size_t page = (size_t)(uintptr_t)ptr / PAGE_SIZE;
     set_page_free(page);
 }
 
@@ -144,10 +143,10 @@ void paging_init() {
     debug_print("Initializing paging...\n");
     
     debug_print("Page directory at: 0x");
-    debug_print_hex((uint32_t)&kernel_page_directory);
+    debug_print_hex64((uintptr_t)&kernel_page_directory);
     debug_print("\n");
     debug_print("Page table at: 0x");
-    debug_print_hex((uint32_t)first_page_table);
+    debug_print_hex64((uintptr_t)first_page_table);
     debug_print("\n");
     
     memset(&kernel_page_directory, 0, sizeof(kernel_page_directory));
@@ -167,11 +166,11 @@ void paging_init() {
     debug_print(" pages\n");
     
     for (uint32_t i = 0; i < pages_to_map; i++) {
-        uint32_t phys_addr = i * PAGE_SIZE;
-        first_page_table[i] = phys_addr | PAGE_PRESENT | PAGE_WRITE;
+        uintptr_t phys_addr = (uintptr_t)i * PAGE_SIZE;
+        first_page_table[i] = (uint32_t)phys_addr | PAGE_PRESENT | PAGE_WRITE;
     }
     
-    kernel_page_directory.entries[0] = ((uint32_t)first_page_table) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    kernel_page_directory.entries[0] = (uint32_t)(uintptr_t)first_page_table | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     kernel_page_directory.tables[0] = first_page_table;
     
     paging_initialized = 1;
@@ -185,15 +184,18 @@ void paging_enable() {
     
     debug_print("Enabling paging...\n");
     
+    uintptr_t cr3 = (uintptr_t)&kernel_page_directory;
+    uint64_t cr0;
     asm volatile(
-        "mov %0, %%cr3\n"
-        "mov %%cr0, %%eax\n"
-        "or $0x80000000, %%eax\n"
-        "mov %%eax, %%cr0\n"
-        : 
-        : "r" (&kernel_page_directory)
-        : "eax"
+        "mov %1, %%cr3\n\t"
+        "mov %%cr0, %0\n\t"
+        "btsq $31, %0\n\t"
+        "mov %0, %%cr0\n\t"
+        : "=&r"(cr0)
+        : "r"(cr3)
+        : "memory"
     );
+    (void)cr0;
     
     debug_print("Paging enabled successfully\n");
 }
@@ -215,7 +217,7 @@ page_directory_t* create_page_directory(void) {
     }
     
     debug_print("Creating page directory at 0x");
-    debug_print_hex((uint32_t)dir);
+    debug_print_hex64((uintptr_t)dir);
     debug_print("\n");
     
     memset(dir, 0, sizeof(page_directory_t));
@@ -231,7 +233,7 @@ page_directory_t* create_page_directory(void) {
             dir->entries[dir_index] = kernel_page_directory.entries[dir_index];
             // Extract the physical address from the entry and get its virtual pointer
             uint32_t phys_addr = kernel_page_directory.entries[dir_index] & 0xFFFFF000;
-            dir->tables[dir_index] = (uint32_t*)phys_addr;
+            dir->tables[dir_index] = (uint32_t*)(uintptr_t)phys_addr;
             entries_copied++;
         }
     }
@@ -251,7 +253,7 @@ void switch_page_directory(page_directory_t* dir) {
     
     // Get physical address of the page directory
     // With identity paging (virt=phys), cast pointer to physical address
-    uint32_t phys_addr = (uint32_t)dir;
+    uintptr_t phys_addr = (uintptr_t)dir;
     
     // Load the physical address into CR3
     asm volatile(
@@ -291,7 +293,7 @@ void map_page_in_directory(page_directory_t* dir, uint32_t virt_addr, uint32_t p
         memset(new_table, 0, PAGE_TABLE_SIZE * sizeof(uint32_t));
         
         // Update directory entry
-        dir->entries[dir_index] = ((uint32_t)new_table) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+        dir->entries[dir_index] = (uint32_t)(uintptr_t)new_table | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
         dir->tables[dir_index] = new_table;
     }
     
@@ -321,29 +323,30 @@ int memory_is_initialized(void) {
 
 /* Common post-mmap initialization shared by BIOS and UEFI boot paths */
 static void memory_init_finalize(void) {
-    uint32_t kernel_start = (uint32_t)&__kernel_section_start;
-    uint32_t kernel_end = (uint32_t)&__kernel_section_end;
+    uintptr_t kernel_start = (uintptr_t)&__kernel_section_start;
+    uintptr_t kernel_end = (uintptr_t)&__kernel_section_end;
 
-    uint32_t kernel_start_page = kernel_start / PAGE_SIZE;
-    uint32_t kernel_end_page = (kernel_end + PAGE_SIZE - 1) / PAGE_SIZE;
+    size_t kernel_start_page = kernel_start / PAGE_SIZE;
+    size_t kernel_end_page = (kernel_end + PAGE_SIZE - 1) / PAGE_SIZE;
 
-    for (uint32_t i = 0; i <= kernel_end_page; i++) {
+    for (size_t i = 0; i <= kernel_end_page; i++) {
         set_page_used(i);
     }
 
     // Reserve 1MB (256 pages) for kernel heap immediately after kernel
-    uint32_t heap_start_page = kernel_end_page + 1;
-    uint32_t heap_page_count = 256;
-    for (uint32_t i = heap_start_page; i < heap_start_page + heap_page_count; i++) {
+    size_t heap_start_page = kernel_end_page + 1;
+    size_t heap_page_count = 256;
+    for (size_t i = heap_start_page; i < heap_start_page + heap_page_count; i++) {
         set_page_used(i);
     }
-    kheap_init((void*)(heap_start_page * PAGE_SIZE), heap_page_count * PAGE_SIZE);
+    void *heap_start = (void *)(uintptr_t)(heap_start_page * PAGE_SIZE);
+    kheap_init(heap_start, heap_page_count * PAGE_SIZE);
 
     debug_print("Memory initialized\n");
     debug_print("Kernel pages marked as used: ");
-    debug_print_hex(kernel_start_page);
+    debug_print_hex64((uint64_t)kernel_start_page);
     debug_print(" - ");
-    debug_print_hex(kernel_end_page);
+    debug_print_hex64((uint64_t)kernel_end_page);
     debug_print("\n");
 
     memory_initialized = 1;
@@ -362,56 +365,78 @@ void memory_init(multiboot_info_t *mbi) {
 }
 
 /* ---------------------------------------------------------------
-   Multiboot2 (UEFI boot path): same result as memory_init() but the
-   information block is a tag list instead of the multiboot1 struct.
+   Multiboot2 (BIOS + UEFI boot path): same result as memory_init() but
+   the information block is a tag list instead of the multiboot1 struct.
+   Uses 64-bit pointer arithmetic so the MB2 info block can live anywhere.
    --------------------------------------------------------------- */
-void multiboot2_parse_memory_map(uint32_t mbi_addr) {
+void multiboot2_parse_memory_map(const void *mbi) {
     debug_print("\n=== Memory Map (Multiboot2) ===\n");
 
-    uint32_t total_size = MB2_INFO_TOTAL_SIZE(mbi_addr);
-    uint32_t tag_addr = mbi_addr + 8;   /* skip total_size + reserved */
+    if (!mbi) {
+        debug_print("No Multiboot2 info block\n");
+        return;
+    }
 
-    while (tag_addr < mbi_addr + total_size) {
-        mb2_tag_t* tag = (mb2_tag_t*)tag_addr;
-        if (tag->type == MB2_TAG_END || tag->size == 0) {
+    const uint8_t* info = (const uint8_t*)mbi;
+    uint32_t total_size = MB2_INFO_TOTAL_SIZE(info);
+    if (total_size < sizeof(mb2_info_t)) {
+        debug_print("Invalid Multiboot2 info size\n");
+        return;
+    }
+
+    const uint8_t* info_end = info + total_size;
+    const uint8_t* tag_ptr = info + sizeof(mb2_info_t);
+
+    while (tag_ptr + sizeof(mb2_tag_t) <= info_end) {
+        const mb2_tag_t* tag = (const mb2_tag_t*)tag_ptr;
+        if (tag->type == MB2_TAG_END || tag->size < sizeof(mb2_tag_t)) {
+            break;
+        }
+        if (tag_ptr + tag->size > info_end) {
             break;
         }
 
         if (tag->type == MB2_TAG_MMAP) {
-            mb2_mmap_tag_t* mt = (mb2_mmap_tag_t*)tag_addr;
-            uint8_t* p = (uint8_t*)(tag_addr + sizeof(mb2_mmap_tag_t));
-            uint8_t* end = (uint8_t*)(tag_addr + tag->size);
+            const mb2_mmap_tag_t* mt = (const mb2_mmap_tag_t*)tag_ptr;
+            if (mt->entry_size >= sizeof(mb2_mmap_entry_t)) {
+                const uint8_t* p = tag_ptr + sizeof(mb2_mmap_tag_t);
+                const uint8_t* end = tag_ptr + tag->size;
 
-            while (p + mt->entry_size <= end) {
-                mb2_mmap_entry_t* entry = (mb2_mmap_entry_t*)p;
+                while (p + mt->entry_size <= end) {
+                    const mb2_mmap_entry_t* entry = (const mb2_mmap_entry_t*)p;
 
-                if (entry->type == MB2_MEMORY_AVAILABLE) {
-                    uint64_t end64 = entry->base + entry->length;
-                    if (end64 > memory_end && end64 < 0x100000000ULL) {
-                        memory_end = (uint32_t)end64;
+                    if (entry->type == MB2_MEMORY_AVAILABLE) {
+                        uint64_t end64 = entry->base + entry->length;
+                        if (end64 > memory_end && end64 < 0x100000000ULL) {
+                            memory_end = (uint32_t)end64;
+                        }
                     }
-                }
 
-                p += mt->entry_size;
+                    p += mt->entry_size;
+                }
             }
         }
 
-        tag_addr = (tag_addr + tag->size + 7) & ~7UL;   /* tags are 8-byte aligned */
+        const mb2_tag_t* next = mb2_next_tag(tag);
+        if ((const uint8_t*)next <= tag_ptr) {
+            break;
+        }
+        tag_ptr = (const uint8_t*)next;
     }
 
     debug_print("Detected memory end: 0x");
-    debug_print_hex(memory_end);
+    debug_print_hex64(memory_end);
     debug_print("\n");
 }
 
-void memory_init_mb2(uint32_t mbi_addr) {
+void memory_init_mb2(void *mbi) {
     memset(memory_bitmap, 0, BITMAP_SIZE);
 
     for (int i = 0; i < TOTAL_PAGES; i++) {
         set_page_free(i);
     }
 
-    multiboot2_parse_memory_map(mbi_addr);
+    multiboot2_parse_memory_map(mbi);
 
     memory_init_finalize();
 }

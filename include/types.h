@@ -17,6 +17,11 @@ typedef uint8 byte;
 typedef uint16 word;
 typedef uint32 dword;
 
+/* Pointer-sized and 64-bit address helpers for the x86-64 port */
+typedef uintptr_t uintptr;
+typedef uint64_t  phys_addr_t;
+typedef uint64_t  virt_addr_t;
+
 typedef enum {
     FALSE = 0,
     TRUE = 1
