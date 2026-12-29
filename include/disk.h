@@ -19,4 +19,7 @@ void ata_write_sector(uint32_t lba, uint8_t *buffer);
 void create_file(const char *name, uint8_t *data, uint32_t size);
 void read_file(const char *name, uint8_t *buffer);
 
+/* Step 3.5 bridge: probe primary-master ATA PIO and register "ata0m". */
+int disk_probe_blockdev(void);
+
 #endif

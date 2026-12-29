@@ -1,6 +1,7 @@
 #include "string.h"
 #include <stdint.h>
 #include "disk.h"
+#include "blockdev.h"
 #include "io_ports.h"
 #include "video.h"
 
@@ -92,4 +93,144 @@ void read_file(const char *name, uint8_t *buffer) {
     print("File not found: ");
     print(name);
     print("\n");
+}
+
+/* ============================================================================
+ * Step 3.5 minimal bridge: bounded primary-master ATA PIO -> blkdev_t
+ * (replaced by drivers/storage/ata.c in Step 3.6)
+ * ============================================================================ */
+
+#define ATA_BR_IO        0x1F0
+#define ATA_BR_ALT       0x3F6
+#define ATA_BR_SR        7
+#define ATA_BR_CMD       7
+#define ATA_BR_DRIVE     6
+#define ATA_BR_SC        2
+#define ATA_BR_LBA0      3
+#define ATA_BR_LBA1      4
+#define ATA_BR_LBA2      5
+#define ATA_BR_SR_BSY    0x80
+#define ATA_BR_SR_DRQ    0x08
+#define ATA_BR_SR_ERR    0x01
+#define ATA_BR_SR_DF     0x20
+#define ATA_BR_POLL      1000000u
+
+static uint16_t g_ata_ident[256];
+static blkdev_t g_ata_blkdev;
+static int g_ata_probed = 0;
+
+static void ata_br_delay400(void) {
+    (void)inportb(ATA_BR_ALT);
+    (void)inportb(ATA_BR_ALT);
+    (void)inportb(ATA_BR_ALT);
+    (void)inportb(ATA_BR_ALT);
+}
+
+static int ata_br_wait_not_busy(void) {
+    for (uint32_t i = 0; i < ATA_BR_POLL; i++) {
+        uint8_t st = inportb(ATA_BR_IO + ATA_BR_SR);
+        if (st == 0xFFu || st == 0x00u)
+            return -EIO;
+        if ((st & ATA_BR_SR_BSY) == 0u)
+            return VFS_OK;
+    }
+    return -EIO;
+}
+
+static int ata_br_read_one(uint32_t lba, uint8_t *dst) {
+    int rc = ata_br_wait_not_busy();
+    if (rc != VFS_OK)
+        return rc;
+    outportb(ATA_BR_IO + ATA_BR_DRIVE, (uint8_t)(0xE0u | ((lba >> 24) & 0x0Fu)));
+    ata_br_delay400();
+    outportb(ATA_BR_IO + ATA_BR_SC, 1u);
+    outportb(ATA_BR_IO + ATA_BR_LBA0, (uint8_t)(lba & 0xFFu));
+    outportb(ATA_BR_IO + ATA_BR_LBA1, (uint8_t)((lba >> 8) & 0xFFu));
+    outportb(ATA_BR_IO + ATA_BR_LBA2, (uint8_t)((lba >> 16) & 0xFFu));
+    outportb(ATA_BR_IO + ATA_BR_CMD, 0x20u);
+    ata_br_delay400();
+    rc = ata_br_wait_not_busy();
+    if (rc != VFS_OK)
+        return rc;
+    uint8_t st = inportb(ATA_BR_IO + ATA_BR_SR);
+    if ((st & (ATA_BR_SR_ERR | ATA_BR_SR_DF)) != 0u ||
+        (st & ATA_BR_SR_DRQ) == 0u)
+        return -EIO;
+    for (int i = 0; i < 256; i++) {
+        uint16_t w = inportw(ATA_BR_IO);
+        dst[i * 2] = (uint8_t)(w & 0xFFu);
+        dst[i * 2 + 1] = (uint8_t)((w >> 8) & 0xFFu);
+    }
+    return VFS_OK;
+}
+
+static int ata_br_blk_read(blkdev_t *blk, uint64_t lba, uint64_t count,
+                           void *buf) {
+    if (!blk || !buf)
+        return -EINVAL;
+    if (count == 0u)
+        return VFS_OK;
+    if (lba > blk->sector_count || count > blk->sector_count - lba)
+        return -EIO;
+    uint8_t *dst = (uint8_t *)buf;
+    for (uint64_t i = 0; i < count; i++) {
+        if (lba + i > 0x0FFFFFFFULL)
+            return -EIO;
+        int rc = ata_br_read_one((uint32_t)(lba + i), dst + i * 512u);
+        if (rc != VFS_OK)
+            return rc;
+    }
+    return VFS_OK;
+}
+
+int disk_probe_blockdev(void) {
+    if (g_ata_probed)
+        return VFS_OK;
+    g_ata_probed = 1;
+
+    outportb(ATA_BR_IO + ATA_BR_DRIVE, 0xA0u);
+    ata_br_delay400();
+    uint8_t st = inportb(ATA_BR_IO + ATA_BR_SR);
+    if (st == 0xFFu || st == 0x00u)
+        return -ENOENT;
+
+    outportb(ATA_BR_IO + ATA_BR_SC, 0u);
+    outportb(ATA_BR_IO + ATA_BR_LBA0, 0u);
+    outportb(ATA_BR_IO + ATA_BR_LBA1, 0u);
+    outportb(ATA_BR_IO + ATA_BR_LBA2, 0u);
+    outportb(ATA_BR_IO + ATA_BR_CMD, 0xECu); /* IDENTIFY DEVICE */
+    ata_br_delay400();
+    if (ata_br_wait_not_busy() != VFS_OK)
+        return -ENOENT;
+
+    st = inportb(ATA_BR_IO + ATA_BR_SR);
+    if (st == 0xFFu || st == 0x00u ||
+        (st & (ATA_BR_SR_ERR | ATA_BR_SR_DF)) != 0u)
+        return -ENOENT;
+    if ((st & ATA_BR_SR_DRQ) == 0u) {
+        uint8_t st2 = inportb(ATA_BR_IO + ATA_BR_SR);
+        if ((st2 & ATA_BR_SR_DRQ) == 0u)
+            return -ENOENT;
+    }
+
+    for (int i = 0; i < 256; i++)
+        g_ata_ident[i] = inportw(ATA_BR_IO);
+
+    uint32_t sectors28 = (uint32_t)g_ata_ident[60] |
+                         ((uint32_t)g_ata_ident[61] << 16);
+    if (sectors28 == 0u)
+        return -ENOENT;
+
+    memset(&g_ata_blkdev, 0, sizeof(g_ata_blkdev));
+    strcpy(g_ata_blkdev.name, "ata0m");
+    g_ata_blkdev.sector_size = 512u;
+    g_ata_blkdev.sector_count = (uint64_t)sectors28;
+    g_ata_blkdev.read_only = 1;
+    g_ata_blkdev.read = ata_br_blk_read;
+    g_ata_blkdev.ctx = NULL;
+
+    int rc = blk_register(&g_ata_blkdev);
+    if (rc != VFS_OK)
+        return rc;
+    return VFS_OK;
 }
