@@ -18,6 +18,14 @@ INCLUDE=-I$(INC) -I/usr/include/x86_64-linux-gnu
 MKDIR= mkdir -p
 CP = cp -f
 
+RAMDISK_SCRIPT = tools/mkramdisk.sh
+RAMDISK_FIXTURES = tools/ramdisk/hello.txt \
+                   tools/ramdisk/etc/version \
+                   tools/ramdisk/nested/file.txt \
+                   tools/ramdisk/big.bin \
+                   tools/ramdisk/empty/.gitkeep
+INITRD_TAR = $(BUILD)/initrd.tar
+
 ASM_FLAGS = -f elf64
 CC_FLAGS = $(INCLUDE) -m64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-builtin -Wall -Wextra -Werror
 LD_FLAGS = -m elf_x86_64 -z max-page-size=0x1000 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
@@ -44,11 +52,12 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 
 .PHONY: all clean probe64
 
-all: $(BUILD) $(OBJECTS)
+all: $(BUILD) $(OBJECTS) $(INITRD_TAR)
 	$(LD) $(LD_FLAGS) -o $(TARGET) $(OBJECTS)
 	grub-file --is-x86-multiboot2 $(TARGET)
 	$(MKDIR) $(ISO_DIR)/boot/grub
 	$(CP) $(TARGET) $(ISO_DIR)/boot/
+	$(CP) $(INITRD_TAR) $(ISO_DIR)/boot/initrd.tar
 	$(CP) $(BOOT)/grub.cfg $(ISO_DIR)/boot/grub/
 	$(GRUB) -o $(TARGET_ISO) $(ISO_DIR)
 	rm -rf $(ISO_DIR)
@@ -58,6 +67,9 @@ clean:
 
 $(BUILD):
 	$(MKDIR) $(BUILD)
+
+$(INITRD_TAR): $(RAMDISK_SCRIPT) $(RAMDISK_FIXTURES) | $(BUILD)
+	bash $(RAMDISK_SCRIPT)
 
 $(OBJECTS): | $(BUILD)
 

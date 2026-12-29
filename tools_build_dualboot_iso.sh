@@ -120,6 +120,7 @@ mkdir -p "$OUT_DIR"
 rm -rf "$ISO_DIR"
 mkdir -p "$ISO_DIR/boot/grub"
 cp -f autismos.bin "$ISO_DIR/boot/"
+cp -f build/initrd.tar "$ISO_DIR/boot/initrd.tar"
 
 # Platform-aware grub.cfg: both UEFI and BIOS use Multiboot2.
 cat > "$ISO_DIR/boot/grub/grub.cfg" <<'CFG'
@@ -129,6 +130,7 @@ if [ "${grub_platform}" == "efi" ]; then
         insmod all_video
         search --no-floppy --file /boot/autismos.bin --set=root
         multiboot2 /boot/autismos.bin
+        module2 /boot/initrd.tar initrd
         boot
     }
 else
@@ -136,6 +138,7 @@ else
         insmod all_video
         search --no-floppy --file /boot/autismos.bin --set=root
         multiboot2 /boot/autismos.bin
+        module2 /boot/initrd.tar initrd
         boot
     }
 fi
@@ -195,11 +198,12 @@ cp -f "$MM_EFI_SRC"   "$MM_EFI"
 # --------------------------------------------------------- 5) UEFI ESP image
 dd if=/dev/zero of="$EFI_IMG" bs=1M count=24
 mformat -i "$EFI_IMG" -h 255 -t 192 -s 63 ::
-mmd    -i "$EFI_IMG" ::/EFI ::/EFI/BOOT ::/EFI/BOOT/grub ::/EFI/BOOT/grub/x86_64-efi
+mmd    -i "$EFI_IMG" ::/EFI ::/EFI/BOOT ::/EFI/BOOT/grub ::/EFI/BOOT/grub/x86_64-efi ::/boot
 mcopy  -i "$EFI_IMG" "$SHIM_EFI"        ::/EFI/BOOT/BOOTX64.EFI   # firmware boots shim
 mcopy  -i "$EFI_IMG" "$GRUB_SIGNED"     ::/EFI/BOOT/grubx64.efi   # shim loads this
 mcopy  -i "$EFI_IMG" "$MM_EFI"          ::/EFI/BOOT/mmx64.efi     # one-time enrollment
 mcopy  -i "$EFI_IMG" "$MOK_DER"         ::/mok.der                # pick in MokManager
+mcopy  -i "$EFI_IMG" build/initrd.tar   ::/boot/initrd.tar
 mcopy  -i "$EFI_IMG" "$ISO_DIR/boot/grub/grub.cfg" ::/EFI/BOOT/grub/grub.cfg
 mcopy  -i "$EFI_IMG" "$GRUB_EFI_DIR"/*.mod ::/EFI/BOOT/grub/x86_64-efi/
 cp -f "$EFI_IMG" "$ISO_DIR/boot/grub/efi.img"
