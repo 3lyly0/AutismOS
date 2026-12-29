@@ -1,25 +1,31 @@
 #!/usr/bin/env bash
 # ============================================================================
-# AutismOS — Dual-boot (BIOS + UEFI) Live ISO builder, with Secure Boot support
+# AutismOS — Dual-boot (BIOS + UEFI) Live ISO builder, with Secure Boot chain files
 #
 # Produces:
-#   autismos.iso       — BIOS CD/USB + UEFI boot (unverified UEFI path)
-#   autismos-sb.iso    — Same, but the UEFI path is the Secure Boot chain:
-#                        shimx64.efi (Microsoft-signed) -> grubx64.efi
-#                        (signed with your MOK key via sbsign) -> kernel
+#   autismos.iso       — BIOS CD/USB + UEFI boot. The ESP carries the Secure
+#                        Boot chain: shimx64.efi (Microsoft-signed) ->
+#                        grubx64.efi (signed with the AutismOS MOK key via
+#                        sbsign), plus MOK.der for MokManager enrollment.
 #
 # Secure Boot first-boot experience (one time):
 #   1. Firmware verifies shim against the Microsoft db  -> runs
 #   2. Shim cannot verify grubx64.efi (your MOK is not enrolled yet)
 #      -> offers MokManager ("Press any key to perform MOK management")
 #   3. MokManager -> "Enroll key from disk" -> select MOK.der -> Yes
-#   4. Reboot -> shim verifies grub with the enrolled MOK -> desktop
+#   4. Reboot -> shim verifies grub with the enrolled MOK.
 #
-# NOTE on the kernel: it is loaded through GRUB's multiboot2 command, so it is
-# not a PE image and cannot carry an Authenticode signature. grubx64.efi is
-# therefore built with --disable-shim-lock: the firmware chain (shim -> grub)
-# stays fully signed, while GRUB itself loads the ELF kernel without checking
-# it. This is the standard approach used by hobby OSes and out-of-tree kernels.
+# NOTE on Secure Boot + kernel: autismos.bin is loaded through GRUB's
+# multiboot2 command, so it is an ELF, not a PE image, and cannot carry an
+# Authenticode signature. Stock GRUB 2.14 still enables lockdown and the
+# shim_lock verifier whenever Secure Boot is on; --disable-shim-lock is only
+# honored when shim protocols are absent, so shim -> MOK-signed GRUB rejects
+# the unsigned kernel ("bad shim lock signature"). Secure Boot ON therefore
+# cannot reach the kernel with stock GRUB 2.14. Boot with Secure Boot OFF
+# (or legacy BIOS/CSM): firmware verifies shim -> grub, then GRUB loads the
+# ELF kernel normally. The chain is still built so MOK enrollment and the
+# signed shim -> GRUB handoff can be tested / used once the kernel is signed
+# or GRUB is patched to honor --disable-shim-lock under Secure Boot.
 #
 # Requirements: nasm, gcc(-m32), make, openssl, sbsign (sbsigntool), mtools,
 # xorriso, grub-mkimage/grub-mkstandalone from BOTH grub-pc-bin (i386-pc) and
@@ -35,7 +41,7 @@ ISO_DIR="$OUT_DIR/isodir"
 MOK_KEY="$OUT_DIR/MOK.key"          # MOK private key  (KEEP THIS FILE PRIVATE!)
 MOK_CERT="$OUT_DIR/MOK.pem"         # MOK certificate (PEM)
 MOK_DER="$OUT_DIR/MOK.der"          # MOK certificate (DER, shipped in ISO)
-SBAT_CSV="$OUT_DIR/sbat.csv"        # SBAT metadata (grub,2 required by modern shims)
+SBAT_CSV="$OUT_DIR/sbat.csv"        # SBAT metadata (grub,5 required by current shims/OVMF)
 GRUB_EARLY="$OUT_DIR/grub-early.cfg"
 GRUB_UNSIGNED="$OUT_DIR/grubx64-unsigned.efi"
 GRUB_SIGNED="$OUT_DIR/grubx64.efi"
@@ -154,10 +160,13 @@ if [ ! -f "$MOK_KEY" ]; then
 fi
 openssl x509 -in "$MOK_CERT" -outform DER -out "$MOK_DER"
 
-# 4b) SBAT metadata — modern shims REJECT grub without a .sbat section
+# 4b) SBAT metadata — modern shims/firmware enforce SBAT generation levels
+#     (OVMF SbatLevel requires grub>=3; Ubuntu 2.14 GRUB declares grub,5).
+#     Each entry needs six comma-separated fields:
+#     component,generation,vendor,package,version,url
 cat > "$SBAT_CSV" <<'SBAT'
-sbat,1,UEFI Shim,1,https://github.com/rhboot/shim/blob/main/SBAT.md
-grub,2,Free Software Foundation,grub-2.12,https://www.gnu.org/software/grub/
+sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md
+grub,5,Free Software Foundation,grub,2.14,https://www.gnu.org/software/grub/
 SBAT
 
 # 4c) lean grub core for UEFI (modules read from the ESP, ~750KB PE).
@@ -212,7 +221,8 @@ xorriso -as mkisofs -o autismos.iso -R -J -V AUTISMOS \
 
 echo "==> autismos.iso ready"
 echo "    BIOS CD/USB : boots straight to the desktop (verified in QEMU)"
-echo "    UEFI        : shim -> grub -> kernel; first boot asks for MOK"
-echo "                  enrollment (Enroll key from disk -> mok.der -> Yes)"
+echo "    UEFI        : boot with Secure Boot OFF (or CSM); shim + MOK-signed"
+echo "                  grub are included, but stock GRUB 2.14 enforces shim_lock"
+echo "                  under Secure Boot and rejects the unsigned ELF kernel"
 echo "    MOK key     : $MOK_KEY (keep private; needed to re-sign future grub builds)"
 echo "    MOK cert    : $MOK_DER (the certificate the user enrolls once in MokManager)"
