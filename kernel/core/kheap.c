@@ -75,28 +75,23 @@ static kheap_block_t* find_best_fit(size_t size) {
     return best;
 }
 
-/* Split a block if it's large enough */
+/* Split a block if it's large enough; the remainder goes to the free list. */
 static void split_block(kheap_block_t* block, size_t size) {
-    size_t remaining = block->size - size - HEADER_SIZE;
-    
-    /* Only split if remaining space is useful */
-    if (remaining >= KHEAP_MIN_BLOCK) {
-        kheap_block_t* new_block = (kheap_block_t*)((uint8_t*)block + HEADER_SIZE + size);
-        new_block->magic = KHEAP_MAGIC;
-        new_block->flags = KHEAP_FLAG_FREE;
-        new_block->size = remaining;
-        
-        /* Insert new block after the current one in free list */
-        new_block->next = block->next;
-        new_block->prev = block;
-        if (block->next) {
-            block->next->prev = new_block;
-        }
-        block->next = new_block;
-        
-        /* Resize current block */
-        block->size = size;
+    /* Need room for the remainder header plus a usable minimum block. */
+    if (block->size <= size || block->size - size < HEADER_SIZE + KHEAP_MIN_BLOCK) {
+        return;
     }
+    size_t remaining = block->size - size - HEADER_SIZE;
+    kheap_block_t* new_block = (kheap_block_t*)((uint8_t*)block + HEADER_SIZE + size);
+    new_block->magic = KHEAP_MAGIC;
+    new_block->flags = KHEAP_FLAG_FREE;
+    new_block->size = remaining;
+    new_block->next = NULL;
+    new_block->prev = NULL;
+    list_push_front(&g_heap.free_list, new_block);
+
+    /* Resize current block */
+    block->size = size;
 }
 
 /* Coalesce with adjacent free blocks */

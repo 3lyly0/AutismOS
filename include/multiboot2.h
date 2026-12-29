@@ -75,13 +75,18 @@ typedef struct {
     uint32 reserved;
 } __attribute__((packed)) mb2_mmap_entry_t;
 
-/* Boot module tag (type 3). Addresses are 32-bit per the MB2 spec. */
+/*
+ * Boot module tag (type 3). Addresses are 32-bit per the MB2 spec and the
+ * command line is an inline NUL-terminated string directly after mod_end
+ * (bounded by tag.size - MB2_MODULE_TAG_MIN_SIZE).
+ */
+#define MB2_MODULE_TAG_MIN_SIZE 16u
+
 typedef struct {
     mb2_tag_t tag;
     uint32 mod_start;
     uint32 mod_end;
-    uint32 cmdline;
-    uint32 reserved;
+    char cmdline[];
 } __attribute__((packed)) mb2_module_tag_t;
 
 /* Access the total_size field without truncating the 64-bit info pointer. */

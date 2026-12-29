@@ -174,7 +174,6 @@ int pmm_init_mb2(const void *mbi) {
     pmm_range_t reserved[64];
     int reserved_count = 0;
     pmm_add_reserved(reserved, &reserved_count, 64, kernel_start, kernel_end);
-    pmm_add_reserved(reserved, &reserved_count, 64, heap_start, heap_start + heap_size);
     pmm_add_reserved(reserved, &reserved_count, 64,
                      (uint64_t)(uintptr_t)mbi, (uint64_t)(uintptr_t)mbi + total_size);
 
@@ -188,9 +187,14 @@ int pmm_init_mb2(const void *mbi) {
         if (tag_ptr + tag->size > info_end) {
             break;
         }
-        if (tag->type == MB2_TAG_MODULE && tag->size >= sizeof(mb2_module_tag_t)) {
+        if (tag->type == MB2_TAG_MODULE && tag->size >= MB2_MODULE_TAG_MIN_SIZE) {
             const mb2_module_tag_t* mod = (const mb2_module_tag_t*)tag_ptr;
             if (mod->mod_end > mod->mod_start) {
+                debug_print("PMM: reserve module ");
+                debug_print_hex64((uint64_t)mod->mod_start);
+                debug_print("-");
+                debug_print_hex64((uint64_t)mod->mod_end);
+                debug_print("\n");
                 pmm_add_reserved(reserved, &reserved_count, 64,
                                  (uint64_t)mod->mod_start, (uint64_t)mod->mod_end);
             }
@@ -201,6 +205,35 @@ int pmm_init_mb2(const void *mbi) {
         }
         tag_ptr = (const uint8_t*)next;
     }
+
+    /*
+     * Place the kernel heap after the kernel image but skip boot modules
+     * (GRUB commonly loads modules just after the kernel, inside the range
+     * where the heap would otherwise live).
+     */
+    int heap_moved = 1;
+    while (heap_moved) {
+        heap_moved = 0;
+        for (int i = 0; i < reserved_count; i++) {
+            uint64_t r_start = reserved[i].start;
+            uint64_t r_end = reserved[i].end;
+            if (r_end <= heap_start || r_start >= heap_start + heap_size) {
+                continue;
+            }
+            if (r_end > ~(uint64_t)0 - PMM_PAGE_SIZE) {
+                debug_print("PMM: no room for kernel heap\n");
+                return -1;
+            }
+            heap_start = pmm_align_up(r_end, PMM_PAGE_SIZE);
+            heap_moved = 1;
+            break;
+        }
+    }
+    if (heap_start + heap_size < heap_start) {
+        debug_print("PMM: kernel heap range overflow\n");
+        return -1;
+    }
+    pmm_add_reserved(reserved, &reserved_count, 64, heap_start, heap_start + heap_size);
 
     /* Pass 2: choose a page-aligned spot in available RAM for the bitmap. */
     uint64_t bitmap_addr = 0;

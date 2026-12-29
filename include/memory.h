@@ -77,4 +77,29 @@ int memory_is_initialized(void);
 void memory_init_mb2(void *mbi);
 uint64_t get_pte(uint64_t virt_addr);
 
+/*
+ * Early boot-module snapshot (Multiboot2 tag type 3).
+ *
+ * boot_modules_init() must be called once while the MB2 information block is
+ * still accessible and before paging rebuilds the kernel page tables.  It
+ * validates the MB2 tag walk, copies the first cmdline token (module name)
+ * out of the MB2 block, and records 64-bit [start, end) physical ranges.
+ * Module contents are not read before paging_init(), which identity-maps
+ * every module range with 4 KiB pages.
+ */
+#define BOOT_MAX_MODULES       16
+#define BOOT_MODULE_NAME_MAX   32
+
+typedef struct {
+    uint64_t start;                     /* physical start address */
+    uint64_t end;                       /* physical end address (exclusive) */
+    uint64_t size;                      /* end - start */
+    char name[BOOT_MODULE_NAME_MAX];    /* first cmdline token, NUL-terminated */
+} boot_module_t;
+
+void boot_modules_init(const void *mb2_info);
+int boot_module_count(void);
+const boot_module_t *boot_module_get(int index);
+const boot_module_t *boot_module_find(const char *name);
+
 #endif

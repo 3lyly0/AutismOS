@@ -27,6 +27,7 @@
 #include "mouse_smooth.h"
 #include "vfs.h"
 #include "blockdev.h"
+#include "ramdisk.h"
 
 volatile uint64 g_timer_ticks = 0;
 
@@ -221,6 +222,7 @@ void kmain(uint64_t magic, void* boot_info) {
 
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
         using_fb = mb2_setup_graphics(boot_info);
+        boot_modules_init(boot_info);
     }
 
     gdt_init();
@@ -260,6 +262,11 @@ void kmain(uint64_t magic, void* boot_info) {
     }
     if (blk_selftest() != VFS_OK) {
         kernel_panic("BLK selftest failed");
+    }
+    if (ramdisk_boot_init() == VFS_OK) {
+        if (ramdisk_selftest() != VFS_OK) {
+            kernel_panic("ramdisk selftest failed");
+        }
     }
 
     /* Draw the boot screen only after the framebuffer (which may live above

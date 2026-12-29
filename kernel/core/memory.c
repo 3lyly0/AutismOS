@@ -713,6 +713,129 @@ void memory_init(multiboot_info_t *mbi) {
     kernel_panic("Legacy Multiboot1 boot is not supported; use Multiboot2");
 }
 
+/* ============================================================================
+ * Early boot-module snapshot (Multiboot2 module tags, type 3)
+ * ============================================================================ */
+
+static boot_module_t g_boot_modules[BOOT_MAX_MODULES];
+static int g_boot_module_count = 0;
+
+static int boot_streq(const char *a, const char *b) {
+    if (!a || !b)
+        return 0;
+    while (*a && *b) {
+        if (*a != *b)
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+void boot_modules_init(const void *mb2_info) {
+    memset(g_boot_modules, 0, sizeof(g_boot_modules));
+    g_boot_module_count = 0;
+
+    int total_modules = 0;
+
+    if (mb2_info) {
+        const uint8_t *info = (const uint8_t *)mb2_info;
+        uint32_t total_size = MB2_INFO_TOTAL_SIZE(info);
+        if (total_size >= sizeof(mb2_info_t)) {
+            const uint8_t *info_end = info + (size_t)total_size;
+            const uint8_t *tag_ptr = info + sizeof(mb2_info_t);
+
+            while (tag_ptr + sizeof(mb2_tag_t) <= info_end) {
+                const mb2_tag_t *tag = (const mb2_tag_t *)tag_ptr;
+                if (tag->type == MB2_TAG_END || tag->size < sizeof(mb2_tag_t))
+                    break;
+                if ((uint64_t)tag->size > (uint64_t)(info_end - tag_ptr))
+                    break;
+
+                if (tag->type == MB2_TAG_MODULE &&
+                    tag->size >= MB2_MODULE_TAG_MIN_SIZE) {
+                    const mb2_module_tag_t *mod =
+                        (const mb2_module_tag_t *)tag_ptr;
+                    if (mod->mod_end > mod->mod_start) {
+                        total_modules++;
+                        if (g_boot_module_count < BOOT_MAX_MODULES) {
+                            boot_module_t *dst =
+                                &g_boot_modules[g_boot_module_count++];
+                            dst->start = (uint64_t)mod->mod_start;
+                            dst->end = (uint64_t)mod->mod_end;
+                            dst->size = dst->end - dst->start;
+
+                            /* Inline NUL-terminated cmdline; first token is name. */
+                            const uint8_t *cs = tag_ptr + MB2_MODULE_TAG_MIN_SIZE;
+                            const uint8_t *tag_end = tag_ptr + tag->size;
+                            size_t ni = 0;
+                            while (cs < tag_end &&
+                                   (*cs == ' ' || *cs == '\t'))
+                                cs++;
+                            while (cs < tag_end && *cs != '\0' &&
+                                   *cs != ' ' && *cs != '\t' &&
+                                   *cs != '\r' && *cs != '\n') {
+                                if (ni + 1 < BOOT_MODULE_NAME_MAX)
+                                    dst->name[ni++] = (char)*cs;
+                                cs++;
+                            }
+                            dst->name[ni] = '\0';
+                        }
+                    }
+                }
+
+                const mb2_tag_t *next = mb2_next_tag(tag);
+                if ((const uint8_t *)next <= tag_ptr)
+                    break;
+                tag_ptr = (const uint8_t *)next;
+            }
+        }
+    }
+
+    char num[12];
+    itoa(num, 'd', total_modules);
+    debug_print("MB2 modules: ");
+    debug_print(num);
+    if (g_boot_module_count > 0) {
+        debug_print(" (");
+        for (int i = 0; i < g_boot_module_count; i++) {
+            const boot_module_t *m = &g_boot_modules[i];
+            if (i > 0)
+                debug_print(", ");
+            debug_print(m->name[0] ? m->name : "<noname>");
+            debug_print(" ");
+            debug_print_hex64(m->start);
+            debug_print("-");
+            debug_print_hex64(m->end);
+        }
+        debug_print(")");
+    }
+    if (total_modules > g_boot_module_count)
+        debug_print(" [snapshot truncated]");
+    debug_print("\n");
+}
+
+int boot_module_count(void) {
+    return g_boot_module_count;
+}
+
+const boot_module_t *boot_module_get(int index) {
+    if (index < 0 || index >= g_boot_module_count)
+        return NULL;
+    return &g_boot_modules[index];
+}
+
+const boot_module_t *boot_module_find(const char *name) {
+    if (!name || name[0] == '\0')
+        return NULL;
+    for (int i = 0; i < g_boot_module_count; i++) {
+        if (g_boot_modules[i].name[0] != '\0' &&
+            boot_streq(g_boot_modules[i].name, name))
+            return &g_boot_modules[i];
+    }
+    return NULL;
+}
+
 /* ---------------------------------------------------------------
    Multiboot2 (BIOS + UEFI boot path). The PMM owns memory-map parsing,
    frame accounting, and reservation of kernel/heap/MB2/modules/bitmap.
