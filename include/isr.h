@@ -5,17 +5,18 @@
 
 #define NO_INTERRUPT_HANDLERS    256
 
+/* Fixed 64-bit exception/interrupt frame built by asm/exception.asm. */
 typedef struct {
-    uint32 ds;
-    uint32 edi, esi, ebp, esp, ebx, edx, ecx, eax;
-    uint32 int_no, err_code;
-    uint32 eip, cs, eflags, useresp, ss;
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t int_no, err_code;
+    uint64_t rip, cs, rflags, rsp, ss;
 } REGISTERS;
 
 typedef void (*ISR)(REGISTERS *);
 void isr_register_interrupt_handler(int num, ISR handler);
 void isr_end_interrupt(int num);
-void isr_exception_handler(REGISTERS reg);
+void isr_exception_handler(REGISTERS *reg);
 void isr_irq_handler(REGISTERS *reg);
 
 

@@ -31,7 +31,7 @@ char *exception_messages[32] = {
     "Machine Check",
     "SIMD Floating-Point Exception",
     "Virtualization Exception",
-    "Reserved",
+    "Control Protection Exception",
     "Reserved",
     "Reserved",
     "Reserved",
@@ -46,12 +46,12 @@ char *exception_messages[32] = {
 
 
 void isr_register_interrupt_handler(int num, ISR handler) {
-    if (num < NO_INTERRUPT_HANDLERS)
+    if (num >= 0 && num < NO_INTERRUPT_HANDLERS)
         g_interrupt_handlers[num] = handler;
 }
 
 void isr_end_interrupt(int num) {
-    pic8259_eoi(num);
+    pic8259_eoi((uint32_t)num);
 }
 
 
@@ -68,39 +68,41 @@ void isr_irq_handler(REGISTERS *reg) {
             return;
         }
     }
-    if (g_interrupt_handlers[reg->int_no] != NULL) {
+    if (reg->int_no < NO_INTERRUPT_HANDLERS && g_interrupt_handlers[reg->int_no] != NULL) {
         ISR handler = g_interrupt_handlers[reg->int_no];
         handler(reg);
     } else {
         // Log unhandled interrupt for debugging (with basic rate limiting)
         // Only log first occurrence of each unhandled interrupt type
         static uint8 logged_interrupts[NO_INTERRUPT_HANDLERS] = {0};
-        if (!logged_interrupts[reg->int_no]) {
+        if (reg->int_no < NO_INTERRUPT_HANDLERS && !logged_interrupts[reg->int_no]) {
             print("WARNING: Unhandled interrupt ");
-            print_hex(reg->int_no);
+            print_hex((uint32_t)reg->int_no);
             print("\n");
             logged_interrupts[reg->int_no] = 1;
         }
     }
-    pic8259_eoi(reg->int_no);
+    pic8259_eoi((uint32_t)reg->int_no);
 }
 
 
 // Page fault handler - reads CR2 to get the faulting address
 void page_fault_handler(REGISTERS *reg) {
-    uint32 faulting_address;
-    
-    // Read CR2 to get the address that caused the fault
-    asm volatile("mov %%cr2, %0" : "=r" (faulting_address));
-    
+    uint64_t faulting_address;
+    uint64_t cr2;
+    uint64_t cr3;
+
+    // Read CR2 to get the 64-bit address that caused the fault
+    asm volatile("movq %%cr2, %0" : "=r" (faulting_address));
+
     print("\n\nPAGE FAULT\n");
     print("Address: ");
-    print_hex(faulting_address);
+    print_hex64(faulting_address);
     print("\n");
     print("Error code: ");
-    print_hex(reg->err_code);
+    print_hex((uint32_t)reg->err_code);
     print("\n");
-    
+
     // Decode error code
     print("Details: ");
     if (reg->err_code & 0x1) {
@@ -108,58 +110,74 @@ void page_fault_handler(REGISTERS *reg) {
     } else {
         print("Not-present ");
     }
-    
+
     if (reg->err_code & 0x2) {
         print("Write ");
     } else {
         print("Read ");
     }
-    
+
     if (reg->err_code & 0x4) {
         print("User-mode\n");
     } else {
         print("Kernel-mode\n");
     }
-    
-    print("EIP: ");
-    print_hex(reg->eip);
+
+    print("RIP: ");
+    print_hex64(reg->rip);
+    print("\n");
+    print("RSP: ");
+    print_hex64(reg->rsp);
     print("\n");
 
-    // DEBUG: dump CR3 (active page directory) and CR2
-    uint32_t cr3, cr2;
-    asm volatile("mov %%cr3, %0" : "=r"(cr3));
-    asm volatile("mov %%cr2, %0" : "=r"(cr2));
+    // DEBUG: dump CR3 (active page table base) and CR2
+    asm volatile("movq %%cr3, %0" : "=r"(cr3));
+    asm volatile("movq %%cr2, %0" : "=r"(cr2));
     print("CR2: ");
-    print_hex(cr2);
+    print_hex64(cr2);
     print("  CR3: ");
-    print_hex(cr3);
+    print_hex64(cr3);
     print("\n");
 
     kernel_panic("Page Fault Exception");
 }
 
-void isr_exception_handler(REGISTERS reg) {
-    // Special handling for page faults (exception 14)
-    if (reg.int_no == 14) {
-        page_fault_handler(&reg);
+void isr_exception_handler(REGISTERS *reg) {
+    if (!reg) {
         return;
     }
-    
-    if (reg.int_no < 32) {
-        print("\n\nEXCEPTION: ");
-        print(exception_messages[reg.int_no]);
-        print("\nInterrupt number: ");
-        print_hex(reg.int_no);
-        print("\nError code: ");
-        print_hex(reg.err_code);
-        print("\nEIP: ");
-        print_hex(reg.eip);
-        print("\n");
-        
-        kernel_panic("Unhandled CPU Exception");
+
+    // Special handling for page faults (exception 14)
+    if (reg->int_no == 14) {
+        page_fault_handler(reg);
+        return;
     }
-    if (g_interrupt_handlers[reg.int_no] != NULL) {
-        ISR handler = g_interrupt_handlers[reg.int_no];
-        handler(&reg);
+
+    if (reg->int_no < 32) {
+        if (g_interrupt_handlers[reg->int_no] != NULL) {
+            ISR handler = g_interrupt_handlers[reg->int_no];
+            handler(reg);
+            return;
+        }
+
+        print("\n\nEXCEPTION: ");
+        print(exception_messages[reg->int_no]);
+        print("\nInterrupt number: ");
+        print_hex((uint32_t)reg->int_no);
+        print("\nError code: ");
+        print_hex((uint32_t)reg->err_code);
+        print("\nRIP: ");
+        print_hex64(reg->rip);
+        print("\nRSP: ");
+        print_hex64(reg->rsp);
+        print("\n");
+
+        kernel_panic("Unhandled CPU Exception");
+        return;
+    }
+
+    if (reg->int_no < NO_INTERRUPT_HANDLERS && g_interrupt_handlers[reg->int_no] != NULL) {
+        ISR handler = g_interrupt_handlers[reg->int_no];
+        handler(reg);
     }
 }
