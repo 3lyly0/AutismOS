@@ -26,12 +26,13 @@ uint8 graphics_is_initialized(void);
 void graphics_present(void);
 
 // Linear framebuffer backend (Multiboot2 / UEFI GOP)
-void graphics_init_framebuffer(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp);
-void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
+// Framebuffer physical addresses are 64-bit (may sit above 4 GiB).
+void graphics_init_framebuffer(uint64 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp);
+void graphics_init_framebuffer_ex(uint64 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
                                   uint32 red_pos, uint32 green_pos, uint32 blue_pos);
 uint8 graphics_is_framebuffer(void);
-uint32 graphics_fb_get_base(void);
-uint32 graphics_fb_get_size(void);
+uint64 graphics_fb_get_base(void);
+uint64 graphics_fb_get_size(void);
 uint32 graphics_fb_get_width(void);
 uint32 graphics_fb_get_height(void);
 void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,

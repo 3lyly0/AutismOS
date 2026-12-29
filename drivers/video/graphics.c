@@ -29,6 +29,7 @@ static uint32 g_fb_pitch = 0;
 static uint32 g_fb_width = 0;
 static uint32 g_fb_height = 0;
 static uint32 g_fb_bpp = 0;
+static uint64 g_fb_map_size = 0;          /* full pitch * native height bytes */
 static uint32 g_fb_red_pos = 16;   /* channel bit positions, from the fb tag */
 static uint32 g_fb_green_pos = 8;
 static uint32 g_fb_blue_pos = 0;
@@ -419,14 +420,14 @@ void graphics_present(void) {
         /* nearest-neighbor scale via precomputed maps (no per-pixel div) */
         for (uint32 fy = 0; fy < fb_height; fy++) {
             uint32 sy = g_ymap[fy];
-            volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
+            volatile uint8* row = g_fb_addr + (uint64)fy * g_fb_pitch;
             for (uint32 fx = 0; fx < fb_width; fx++) {
                 uint32 sx = g_xmap[fx];
                 uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
                 uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
                                ((uint32)g_pal[c][1] << g_fb_green_pos) |
                                ((uint32)g_pal[c][2] << g_fb_blue_pos);
-                volatile uint32* px = (volatile uint32*)(row + fx * 4);
+                volatile uint32* px = (volatile uint32*)(row + (uint64)fx * 4);
                 *px = pixel;
             }
         }
@@ -436,14 +437,14 @@ void graphics_present(void) {
     if (g_fb_active && g_fb_bpp == 24) {
         for (uint32 fy = 0; fy < fb_height; fy++) {
             uint32 sy = g_ymap[fy];
-            volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
+            volatile uint8* row = g_fb_addr + (uint64)fy * g_fb_pitch;
             for (uint32 fx = 0; fx < fb_width; fx++) {
                 uint32 sx = g_xmap[fx];
                 uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
                 uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
                                ((uint32)g_pal[c][1] << g_fb_green_pos) |
                                ((uint32)g_pal[c][2] << g_fb_blue_pos);
-                volatile uint8* px = row + fx * 3;
+                volatile uint8* px = row + (uint64)fx * 3;
                 px[0] = (uint8)(pixel & 0xFF);
                 px[1] = (uint8)((pixel >> 8) & 0xFF);
                 px[2] = (uint8)((pixel >> 16) & 0xFF);
@@ -459,18 +460,18 @@ uint8 graphics_is_framebuffer(void) {
     return g_fb_active;
 }
 
-uint32 graphics_fb_get_base(void) {
-    return (uint32)g_fb_addr;
+uint64 graphics_fb_get_base(void) {
+    return (uint64)(uintptr)g_fb_addr;
 }
 
-uint32 graphics_fb_get_size(void) {
+uint64 graphics_fb_get_size(void) {
     if (!g_fb_active) {
         return 0;
     }
-    return g_fb_pitch * g_fb_height;
+    return g_fb_map_size;
 }
 
-void graphics_init_framebuffer(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp) {
+void graphics_init_framebuffer(uint64 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp) {
     graphics_init_framebuffer_ex(addr, pitch, width, height, bpp, 16, 8, 0);
 }
 
@@ -499,7 +500,7 @@ void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
                             uint32 pixel = ((uint32)r << g_fb_red_pos) |
                                            ((uint32)gr << g_fb_green_pos) |
                                            ((uint32)b << g_fb_blue_pos);
-                            volatile uint8* p = g_fb_addr + py * g_fb_pitch + px * pix_bytes;
+                            volatile uint8* p = g_fb_addr + (uint64)py * g_fb_pitch + (uint64)px * pix_bytes;
                             p[0] = (uint8)(pixel & 0xFF);
                             p[1] = (uint8)((pixel >> 8) & 0xFF);
                             p[2] = (uint8)((pixel >> 16) & 0xFF);
@@ -516,19 +517,45 @@ void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
 uint32 graphics_fb_get_width(void)  { return g_fb_active ? g_fb_width  : SCREEN_WIDTH; }
 uint32 graphics_fb_get_height(void) { return g_fb_active ? g_fb_height : SCREEN_HEIGHT; }
 
-void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
+void graphics_init_framebuffer_ex(uint64 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
                                   uint32 red_pos, uint32 green_pos, uint32 blue_pos) {
     fb_palette_init();
+
+    if (addr == 0 || pitch == 0 || width == 0 || height == 0 ||
+        (bpp != 24 && bpp != 32)) {
+        debug_print("FB: invalid linear framebuffer parameters; keeping fallback\n");
+        g_fb_active = 0;
+        g_fb_map_size = 0;
+        return;
+    }
+
+    uint32 raw_width = width;
+    uint32 raw_height = height;
+    /* Map size uses the native (pre-clamp) mode: pitch * height bytes. */
+    uint64 map_size = (uint64)pitch * (uint64)raw_height;
+
     g_fb_red_pos = red_pos;
     g_fb_green_pos = green_pos;
     g_fb_blue_pos = blue_pos;
     if (width > FB_MAP_MAX_WIDTH) width = FB_MAP_MAX_WIDTH;
     if (height > FB_MAP_MAX_HEIGHT) height = FB_MAP_MAX_HEIGHT;
-    g_fb_addr = (volatile uint8*)addr;
+    if (width != raw_width || height != raw_height) {
+        debug_print("FB: clamping dimensions ");
+        debug_print_hex64(raw_width);
+        debug_print("x");
+        debug_print_hex64(raw_height);
+        debug_print(" -> ");
+        debug_print_hex64(width);
+        debug_print("x");
+        debug_print_hex64(height);
+        debug_print("\n");
+    }
+    g_fb_addr = (volatile uint8*)(uintptr)addr;
     g_fb_pitch = pitch;
     g_fb_width = width;
     g_fb_height = height;
     g_fb_bpp = bpp;
+    g_fb_map_size = map_size;
     for (uint32 fx = 0; fx < width; fx++) {
         g_xmap[fx] = (fx * SCREEN_WIDTH) / width;
     }
@@ -538,7 +565,8 @@ void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint3
     g_fb_active = 1;
     memset(g_backbuffer, COLOR_BLACK, sizeof(g_backbuffer));
     g_graphics_initialized = 1;
-    graphics_present();
+    /* Do not touch the framebuffer here: its full range is mapped by
+       mmio_map_phys() after paging_init, then the caller presents. */
 }
 
 void graphics_init(void) {

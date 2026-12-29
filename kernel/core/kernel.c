@@ -95,9 +95,12 @@ static uint8 mb2_setup_graphics(const void* mbi) {
             break;
         }
 
-        if (tag->type == MB2_TAG_FRAMEBUFFER && !found_fb) {
+        if (tag->type == MB2_TAG_FRAMEBUFFER && !found_fb &&
+            tag->size >= sizeof(mb2_fb_tag_t)) {
             const mb2_fb_tag_t* fb = (const mb2_fb_tag_t*)tag_ptr;
-            if (fb->fb_type == 1 && (fb->bpp == 32 || fb->bpp == 24) && fb->addr != 0) {
+            if (fb->fb_type == 1 && (fb->bpp == 32 || fb->bpp == 24) &&
+                fb->addr != 0 && fb->pitch != 0 && fb->width != 0 && fb->height != 0) {
+                uint64 fb_size = (uint64)fb->pitch * (uint64)fb->height;
                 debug_print("FB colors: R@");
                 debug_print_hex(fb->color_info[0]);
                 debug_print(" G@");
@@ -111,11 +114,15 @@ static uint8 mb2_setup_graphics(const void* mbi) {
                 debug_print_hex((uint32)fb->height);
                 debug_print("x");
                 debug_print_hex((uint32)fb->bpp);
-                debug_print(" @ ");
+                debug_print(" pitch=");
+                debug_print_hex64((uint64)fb->pitch);
+                debug_print(" size=");
+                debug_print_hex64(fb_size);
+                debug_print(" base=");
                 debug_print_hex64(fb->addr);
                 debug_print("\n");
                 graphics_init_framebuffer_ex(
-                    (uint32)(fb->addr & 0xFFFFFFFF),
+                    fb->addr,
                     fb->pitch,
                     fb->width,
                     fb->height,
@@ -124,7 +131,15 @@ static uint8 mb2_setup_graphics(const void* mbi) {
                     fb->color_info[2],   /* green field position */
                     fb->color_info[4]    /* blue field position  */
                 );
-                found_fb = 1;
+                found_fb = graphics_is_framebuffer();
+            } else {
+                debug_print("FB tag unusable: type=");
+                debug_print_hex((uint32)fb->fb_type);
+                debug_print(" bpp=");
+                debug_print_hex((uint32)fb->bpp);
+                debug_print(" base=");
+                debug_print_hex64(fb->addr);
+                debug_print("\n");
             }
         }
 
@@ -136,41 +151,66 @@ static uint8 mb2_setup_graphics(const void* mbi) {
     }
 
     if (!found_fb) {
-        debug_print("No 32bpp linear framebuffer in multiboot2 info\n");
+        debug_print("No 24/32bpp linear framebuffer in multiboot2 info; falling back to legacy VGA mode 13h\n");
     }
     return found_fb;
 }
 
-/* Identity-map the framebuffer range after paging is enabled.
- * TODO(Step 1.10): switch to full 64-bit base + mmio_map_phys(). */
+/* Map the entire framebuffer (pitch * native height) uncached after paging
+ * is enabled, splitting any 2 MiB identity page covering it. */
 static void framebuffer_map_after_paging(void) {
-    uint64 base = graphics_fb_get_base();
-    uint64 size = graphics_fb_get_size();
-    if (size == 0) {
+    if (!graphics_is_framebuffer()) {
         return;
     }
 
+    uint64 base = graphics_fb_get_base();
+    uint64 size = graphics_fb_get_size();
+    if (size == 0) {
+        debug_print("FB: zero-sized framebuffer, skipping map\n");
+        return;
+    }
+    if (base + size < base) {
+        kernel_panic("Framebuffer range overflows 64-bit address space");
+    }
+
     uint64 end = base + size;
-    debug_print("Mapping framebuffer pages: ");
+    uint64 aligned_base = base & ~0xFFFULL;
+    uint64 aligned_end = (end + 0xFFFULL) & ~0xFFFULL;
+    uint64 pages = (aligned_end - aligned_base) >> 12;
+
+    debug_print("FB mapping: base=");
     debug_print_hex64(base);
-    debug_print(" - ");
-    debug_print_hex64(end);
+    debug_print(" size=");
+    debug_print_hex64(size);
+    debug_print(" aligned_base=");
+    debug_print_hex64(aligned_base);
+    debug_print(" aligned_end=");
+    debug_print_hex64(aligned_end);
     debug_print("\n");
 
-    uint64 count = 0;
-    for (uint64 page = base & ~0xFFFULL; page < end; page += PAGE_SIZE) {
-        map_page(page, page, PAGE_PRESENT | PAGE_WRITE);
-        asm volatile("invlpg (%0)" : : "r"(page) : "memory");
-        count++;
+    uint64 mapped = mmio_map_phys(base, size, PAGE_WRITE);
+    if (mapped == 0) {
+        debug_print("FB: mmio_map_phys failed\n");
+        kernel_panic("Framebuffer mapping failed");
     }
+    if (mapped != aligned_base) {
+        debug_print("FB: unexpected mapped base ");
+        debug_print_hex64(mapped);
+        debug_print("\n");
+    }
+
+    uint64 pte = get_pte(base);
     debug_print("FB pages mapped: ");
-    debug_print_hex64(count);
+    debug_print_hex64(pages);
+    debug_print(" pte=");
+    debug_print_hex64(pte);
     debug_print("\n");
-    debug_print("PTE @0x80000000 = ");
-    debug_print_hex64(get_pte(0x80000000ULL));
-    debug_print("  PTE @0x80001000 = ");
-    debug_print_hex64(get_pte(0x80001000ULL));
-    debug_print("\n");
+
+    if ((pte & (PAGE_PRESENT | PAGE_PCD | PAGE_PWT)) !=
+        (PAGE_PRESENT | PAGE_PCD | PAGE_PWT)) {
+        debug_print("FB: mapped PTE missing uncached flags\n");
+        kernel_panic("Framebuffer PTE flags invalid");
+    }
 }
 
 void kmain(uint64_t magic, void* boot_info) {
@@ -180,9 +220,6 @@ void kmain(uint64_t magic, void* boot_info) {
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
         using_fb = mb2_setup_graphics(boot_info);
     }
-
-    ux_init();
-    ux_show_boot_screen();
 
     gdt_init();
     idt_init();
@@ -214,6 +251,11 @@ void kmain(uint64_t magic, void* boot_info) {
     if (using_fb) {
         framebuffer_map_after_paging();
     }
+
+    /* Draw the boot screen only after the framebuffer (which may live above
+     * 4 GiB on real UEFI firmware) has been identity-mapped uncached. */
+    ux_init();
+    ux_show_boot_screen();
 
     keyboard_init();
     syscall_init();
