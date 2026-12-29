@@ -1,23 +1,6 @@
-; Multiboot 1 specification
-MULTIBOOT_PAGE_ALIGN    equ 1 << 0   ; Align all boot modules on i386 page (4KB) boundaries
-MULTIBOOT_MEMORY_INFO   equ 1 << 1   ; Must provide memory information
-FLAGS                   equ MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO
-MAGIC_HEADER            equ 0x1BADB002
-CHECKSUM                equ -(MAGIC_HEADER + FLAGS)
-
+; Multiboot 2 header (used by both BIOS and UEFI boot paths via `multiboot2`)
 BOOTLOADER_MAGIC        equ 0x2BADB002
 
-section .multiboot
-    align 4
-    dd MAGIC_HEADER
-    dd FLAGS
-    dd CHECKSUM
-
-; ---------------------------------------------------------------
-; Multiboot 2 header (used by the UEFI boot path via `multiboot2`)
-; Both headers coexist: BIOS GRUB uses `multiboot`, UEFI GRUB uses
-; `multiboot2` — the grub.cfg selects the right command per platform.
-; ---------------------------------------------------------------
 section .multiboot2
     align 8
 mb2_start:
@@ -50,7 +33,6 @@ stack_top:
 
 section .text
     global _start
-    global MAGIC_HEADER
     global BOOTLOADER_MAGIC
 
 

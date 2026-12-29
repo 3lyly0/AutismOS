@@ -18,9 +18,9 @@ INCLUDE=-I$(INC) -I/usr/include/x86_64-linux-gnu
 MKDIR= mkdir -p
 CP = cp -f
 
-ASM_FLAGS = -f elf32
-CC_FLAGS = $(INCLUDE) -m32 -std=gnu99 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-pic -fno-stack-protector
-LD_FLAGS = -m elf_i386 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
+ASM_FLAGS = -f elf64
+CC_FLAGS = $(INCLUDE) -m64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -std=gnu99 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-builtin -Wall -Wextra -Werror
+LD_FLAGS = -m elf_x86_64 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
 
 
 TARGET=autismos.bin
@@ -45,7 +45,7 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 
 all: $(BUILD) $(OBJECTS)
 	$(LD) $(LD_FLAGS) -o $(TARGET) $(OBJECTS)
-	grub-file --is-x86-multiboot $(TARGET)
+	grub-file --is-x86-multiboot2 $(TARGET)
 	$(MKDIR) $(ISO_DIR)/boot/grub
 	$(CP) $(TARGET) $(ISO_DIR)/boot/
 	$(CP) $(BOOT)/grub.cfg $(ISO_DIR)/boot/grub/
@@ -245,7 +245,7 @@ PROBE64_ISODIR = $(BUILD)/probe64_isodir
 probe64: $(PROBE64_ISO)
 
 $(BUILD)/probe64.o : $(BOOT)/probe64.asm | $(BUILD)
-	$(NASM) -f elf64 $(BOOT)/probe64.asm -o $(BUILD)/probe64.o
+	$(NASM) $(ASM_FLAGS) $(BOOT)/probe64.asm -o $(BUILD)/probe64.o
 
 $(PROBE64_BIN) : $(BUILD)/probe64.o $(BOOT)/linker64.ld
 	$(LD) -m elf_x86_64 -z max-page-size=0x1000 -T $(BOOT)/linker64.ld -nostdlib -z noexecstack -o $(PROBE64_BIN) $(BUILD)/probe64.o

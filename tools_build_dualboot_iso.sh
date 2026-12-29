@@ -115,7 +115,7 @@ rm -rf "$ISO_DIR"
 mkdir -p "$ISO_DIR/boot/grub"
 cp -f autismos.bin "$ISO_DIR/boot/"
 
-# Platform-aware grub.cfg: UEFI entry uses multiboot2, BIOS uses multiboot.
+# Platform-aware grub.cfg: both UEFI and BIOS use Multiboot2.
 cat > "$ISO_DIR/boot/grub/grub.cfg" <<'CFG'
 set timeout=0
 if [ "${grub_platform}" == "efi" ]; then
@@ -128,9 +128,8 @@ if [ "${grub_platform}" == "efi" ]; then
 else
     menuentry "AutismOS" {
         insmod all_video
-        set gfxpayload=text
         search --no-floppy --file /boot/autismos.bin --set=root
-        multiboot /boot/autismos.bin
+        multiboot2 /boot/autismos.bin
         boot
     }
 fi
