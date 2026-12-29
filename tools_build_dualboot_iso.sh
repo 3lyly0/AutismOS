@@ -79,9 +79,32 @@ done
 require_dir "$SHIM_DIR"
 require_dir "$GRUB_PC_DIR"
 require_dir "$GRUB_EFI_DIR"
-require_file "$SHIM_DIR/shimx64.efi.signed"
-require_file "$SHIM_DIR/mmx64.efi.signed"
 require_file "$GRUB_PC_DIR/boot_hybrid.img"
+
+# Signed shim/MokManager filenames differ across Ubuntu releases:
+# older images use shimx64.efi.signed + mmx64.efi.signed; current shim-signed
+# ships shimx64.efi.signed.latest + mmx64.efi. Override with SHIM_EFI_SRC /
+# MM_EFI_SRC if your distro uses different names.
+if [ -z "${SHIM_EFI_SRC:-}" ]; then
+    for candidate in shimx64.efi.signed shimx64.efi.signed.latest \
+                     shimx64.efi.dualsigned; do
+        if [ -f "$SHIM_DIR/$candidate" ]; then
+            SHIM_EFI_SRC="$SHIM_DIR/$candidate"
+            break
+        fi
+    done
+fi
+require_file "${SHIM_EFI_SRC:-$SHIM_DIR/shimx64.efi.signed}"
+
+if [ -z "${MM_EFI_SRC:-}" ]; then
+    for candidate in mmx64.efi.signed mmx64.efi; do
+        if [ -f "$SHIM_DIR/$candidate" ]; then
+            MM_EFI_SRC="$SHIM_DIR/$candidate"
+            break
+        fi
+    done
+fi
+require_file "${MM_EFI_SRC:-$SHIM_DIR/mmx64.efi.signed}"
 
 # ------------------------------------------------------------------ 1) kernel
 make NASM=nasm CC=gcc GRUB=grub-mkrescue
@@ -157,9 +180,9 @@ sbsign --key "$MOK_KEY" --cert "$MOK_CERT" \
     --output "$GRUB_SIGNED" "$GRUB_UNSIGNED"
 sbverify --cert "$MOK_CERT" "$GRUB_SIGNED"   # prints "Signature verification OK"
 
-# 4e) shim (Microsoft-signed) + MokManager (Debian-signed) from the distro
-cp -f "$SHIM_DIR/shimx64.efi.signed" "$SHIM_EFI"
-cp -f "$SHIM_DIR/mmx64.efi.signed"   "$MM_EFI"
+# 4e) shim (Microsoft-signed) + MokManager (distro-signed) from the distro
+cp -f "$SHIM_EFI_SRC" "$SHIM_EFI"
+cp -f "$MM_EFI_SRC"   "$MM_EFI"
 
 # --------------------------------------------------------- 5) UEFI ESP image
 dd if=/dev/zero of="$EFI_IMG" bs=1M count=24

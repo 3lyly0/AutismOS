@@ -33,8 +33,7 @@ jobs:
           mtools \
           openssl \
           sbsigntool \
-          shim-signed \
-          shim-helpers-amd64-signed
+          shim-signed
 
     - name: Build dual-boot ISO
       run: bash tools_build_dualboot_iso.sh

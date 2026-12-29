@@ -1,364 +1,157 @@
 # AutismOS
 
-AutismOS is a small educational operating system for learning bootloading, interrupts, memory, devices, and GUI architecture on x86.
+AutismOS is a small educational operating system for learning bootloading, interrupts, memory management, device drivers, and GUI architecture on x86.
 
-**Latest Achievements:**
-- ✅ **Pixel GUI Desktop** - VGA mode `320x200` desktop with real windows
-- ✅ **Window Manager Foundation** - Focus, z-order, drag, resize, close, and content layout helpers
-- ✅ **Animated Boot Sequence**
-- ✅ **Real Networking Stack**
+## Current Status
 
----
+AutismOS boots into a pixel-based desktop shell. There are no bundled applications yet; the desktop provides the shell, window manager API, input handling, and drawing primitives that applications can build on.
 
-## **Current Features**
+### Desktop and graphics
+- 320x200 8-bit software backbuffer with a 256-color palette, bitmap font, and drawing primitives.
+- Two display backends:
+  - BIOS/VGA Mode 13h (`320x200x256`).
+  - Multiboot2/UEFI linear framebuffer (24/32-bpp), scaled from the 320x200 backbuffer; framebuffer mapping is capped at 2560x1440.
+- Animated boot sequence.
+- Desktop shell with taskbar, start/launcher menu, and software cursor.
+- Window manager API: create/close/focus windows, click-to-focus, z-order, drag by title bar, resize from the lower-right grip, maximize/restore, close button, and per-window content/key/mouse callbacks (`desktop_create_window`, `desktop_move_window`, `desktop_resize_window`, `desktop_toggle_maximize`).
+- Theme and widget helpers (`drivers/video/theme.c`, `drivers/video/widget.c`), plus graphics server IPC protocol scaffolding (`kernel/graphics/gfx_server.c`, `lib/libgfx.c`).
+- No applications are bundled and no windows are created at boot.
 
-### ✅ Desktop GUI
+### Input
+- PS/2 keyboard and mouse drivers.
+- Polling xHCI driver for USB HID boot-protocol keyboards and mice; USB reports are injected into the shared PS/2 input pipeline.
+- Central input manager with event queue, listeners, and mouse state/sensitivity/smoothing settings.
 
-AutismOS now boots into a pixel-based desktop instead of a text-mode shell.
+### System
+- Multiboot 1 (BIOS) and Multiboot 2 (UEFI) entry paths.
+- GDT, IDT, ISR/exception handling, 8259 PIC, and PIT timer at 1000 Hz.
+- Physical memory manager, paging/virtual memory, kernel heap (`kmalloc`/`kfree`), task/process/scheduler scaffolding, IPC/shared memory, ring-3 syscall entry (`int 0x80`), and user-mode scaffolding.
+- ATA PIO disk helpers with a simple in-memory file table, PC speaker beep, and PCI helpers.
+- Network stack modules in tree (RTL8139 polling driver, Ethernet, ARP, IPv4, ICMP echo, minimal TCP). They compile into the kernel but are not yet initialized by the boot/desktop flow.
 
-#### Current GUI Features
-- **VGA mode `320x200x256`**
-- **Desktop shell** with taskbar and start menu
-- **Window manager basics**:
-  - Focus and z-order
-  - Click-to-focus
-  - Close button
-  - Maximize / restore button
-  - Drag windows by the title bar
-  - Resize windows from the lower-right corner
-- **Bundled apps**:
-  - Notepad
-  - Calculator
-  - System Info
-- **Shared desktop chrome**:
-  - Unified title bars
-  - Shared content rect calculation
-  - Per-window minimum sizes
-- **Improved taskbar**:
-  - Start button
-  - Window buttons for open apps
-- **Mouse-friendly calculator UI**
-- **Custom software rendering** with a backbuffer and bitmap font
+## Building
 
-### ✅ Boot Animation
+AutismOS builds with the distro's native GCC using `-m32`; an `i686-elf-gcc` cross-compiler is not required. See [docs/building.md](docs/building.md) for full prerequisites, build details, and debugging tips.
 
-Animated boot sequence for a cleaner startup experience.
+### Ubuntu/Debian packages
 
-#### Boot Animation Features
-- **Multi-stage animated boot**
-- **Progress bar**
-- **Large AutismOS logo**
-- **Transition into the desktop shell**
+For the BIOS-only `make` build:
 
-### ✅ Mouse Input
-
-Mouse handling is now based on a single primary PS/2 path tuned for the desktop workflow.
-
-#### Mouse Improvements
-- **Less aggressive movement**
-- **Clamped deltas** to prevent huge jumps
-- **Screen bounds protection**
-- **Better fit for GUI interaction**
-
-### ✅ Real Networking Stack
-
-Full implementation of a minimal TCP/IP networking stack from hardware to ICMP:
-
-#### Layer 1 - Hardware
-- **RTL8139 NIC driver** with PCI device detection
-- **Polling-based packet I/O** (no IRQ required)
-- **TX/RX buffer management**
-- **MAC address reading**
-
-#### Layer 2 - Ethernet
-- **Frame construction and parsing**
-- **EtherType handling** (ARP, IP)
-- **Local MAC address management**
-
-#### Layer 3 - ARP
-- **ARP request/reply handling**
-- **8-entry ARP cache** (fixed-size array)
-- **Automatic ARP resolution**
-
-#### Layer 4 - IP
-- **IPv4 packet construction**
-- **IP checksum calculation**
-- **Static configuration**: 10.0.2.15/24, Gateway: 10.0.2.2
-- **Next-hop routing** (local subnet vs gateway)
-
-#### Layer 5 - ICMP
-- **ICMP Echo Request (ping)**
-- **ICMP Echo Reply handling**
-- **Real ping to external IPs** (e.g., 8.8.8.8)
-- **Timeout handling** with configurable wait
-
-#### Network Configuration
-- **Static IP**: 10.0.2.15
-- **Netmask**: 255.255.255.0
-- **Gateway**: 10.0.2.2
-- No DHCP, No DNS
-- HTTP browser functionality disabled (TCP not implemented)
-
-### ✅ System Foundations
-
-- **Bootloader and protected-mode kernel startup**
-- **GDT / IDT / ISR setup**
-- **Paging and heap bootstrap**
-- **Task and process scaffolding**
-- **IPC and shared memory primitives**
-- **PCI and RTL8139 device discovery**
-
----
-
-## **Getting Started**
-
-This guide will help you set up the environment, build the operating system, and run it using Docker and QEMU.
-
----
-
-### **Prerequisites**
-
-Make sure you have the following installed on your system:
-- **Docker**: For building and running the development environment.
-- **QEMU**: For running the operating system.
-
----
-
-### **Setup and Usage**
-
-#### **1. Clone the Repository**
-Clone the AutismOS repository to your local machine:
 ```bash
-git clone https://github.com/3lyly0/AutismOS.git
-cd AutismOS
-```
----
-
-#### **2. Build and Run the Docker Environment**
-Use Docker to set up the development environment:
-```bash
-docker run --rm -it -v "${PWD}:/env" dev
+sudo apt update
+sudo apt install build-essential gcc-multilib libc6-dev libc6-dev-i386 \
+  nasm xorriso grub-pc-bin grub-common mtools qemu-system-x86
 ```
 
-- **Explanation**:
-  - `--rm`: Automatically removes the container after exiting.
-  - `-it`: Runs the container interactively.
-  - `-v "${PWD}:/env"`: Mounts the current directory to `/env` inside the container.
+Additional packages for the dual-boot Secure Boot script:
 
-#### **3. Build the Operating System**
-Inside the Docker container, run the following command to build the OS:
+```bash
+sudo apt install grub-efi-amd64-bin openssl sbsigntool shim-signed
+```
+
+### Build the BIOS-only ISO
+
 ```bash
 make
 ```
 
-This will:
-- Compile the source code.
-- Generate the ISO file (`autismos.iso`).
+This compiles and links `autismos.bin` and creates a BIOS-only `autismos.iso` with GRUB (`grub-file` + `grub-mkrescue`).
 
-#### **4. Run the Operating System**
-After building the OS, you can run it using QEMU.
+### Build the dual-boot (BIOS + UEFI/Secure Boot) ISO
 
-**Base command:**
 ```bash
-qemu-system-x86_64 -cdrom autismos.iso -device isa-debug-exit,iobase=0x8900,iosize=0x04
+bash tools_build_dualboot_iso.sh
 ```
 
-**Recommended for a larger QEMU window:**
+This is the build used by CI. It produces `autismos.iso` at the repo root with both BIOS and UEFI boot paths. The UEFI path is the Secure Boot chain: Microsoft-signed `shim` -> `grubx64.efi` signed with a locally generated MOK key -> kernel loaded through GRUB multiboot2. Generated keys, EFI images, SBAT metadata, and staging live under `build/uefi/` (ignored by Git). On the first UEFI Secure Boot boot, enroll `mok.der` through MokManager.
+
+Environment overrides: `OUT_DIR` (default `build/uefi`), `MOK_EMAIL` (default `ali@3lyly0.dev`), `SHIM_DIR`, `GRUB_PC_DIR`, `GRUB_EFI_DIR`, `SHIM_EFI_SRC`, and `MM_EFI_SRC`.
+
+### Clean
+
 ```bash
-qemu-system-x86_64 -cdrom autismos.iso -device isa-debug-exit,iobase=0x8900,iosize=0x04 -display gtk,zoom-to-fit=on
+make clean
 ```
 
-**Recommended for the largest view:**
+`make clean` removes `build/`, `isodir/`, `autismos.bin`, and `autismos.iso`. Note that this also deletes `build/uefi/MOK.key`; back it up if you need to keep signing with the same key.
+
+### Run in QEMU
+
+BIOS boot:
+
 ```bash
-qemu-system-x86_64 -cdrom autismos.iso -device isa-debug-exit,iobase=0x8900,iosize=0x04 -display gtk,zoom-to-fit=on -full-screen
+qemu-system-x86_64 -cdrom autismos.iso \
+  -device isa-debug-exit,iobase=0x8900,iosize=0x04
 ```
 
-- `-cdrom autismos.iso`: Boot from the generated ISO.
-- `-device isa-debug-exit,...`: Let QEMU exit cleanly when the guest requests it.
-- `-display gtk,zoom-to-fit=on`: Makes the tiny guest display easier to see on modern monitors.
-- `-full-screen`: Best option if you want the desktop to feel much larger immediately.
+Add `-display gtk,zoom-to-fit=on` for a larger window. For UEFI testing, boot the same ISO with OVMF firmware (install `ovmf`, e.g. `-bios /usr/share/ovmf/OVMF.fd`). On Secure Boot firmware, complete MOK enrollment on first boot. Running on physical hardware is untested; use a machine you do not care about.
 
----
+## Using the desktop
 
-### **Rebuilding and Running the OS**
-If you make changes to the source code, follow these steps to rebuild and run the OS:
+Mouse:
 
-1. **Rebuild the OS**:
-   ```bash
-   make clean
-   make
-   ```
+- Click the Start button to toggle the launcher menu.
+- Click windows to focus them; drag title bars to move windows.
+- Drag the lower-right grip to resize.
+- Use the title-bar buttons to maximize/restore or close a window.
+- Click taskbar buttons to focus open windows.
 
-2. **Run the OS**:
-   ```bash
-   qemu-system-x86_64 -cdrom autismos.iso -device isa-debug-exit,iobase=0x8900,iosize=0x04 -display gtk,zoom-to-fit=on
-   ```
+Keyboard shortcuts currently implemented:
 
----
+- `Esc`: close the launcher if it is open, otherwise toggle it.
+- `Win` key: toggle the launcher.
+- `Tab` or `Alt+Tab`: cycle focus across open windows (`Ctrl+Tab` reaches the same handler).
+- `F10`: close the focused window.
+- `Alt+Q`: draw the "Desktop paused" screen.
+- Other keys (`F1`-`F5`, `F12`, text, etc.) are forwarded to the focused window's `handle_key` callback; there are no default actions because no applications are bundled yet.
 
-### **What You'll See**
+The launcher menu currently displays status text only; it does not list or launch applications.
 
-When you run AutismOS, you'll see:
+## Repository layout
 
-- An animated boot screen
-- A pixel desktop shell
-- A taskbar and start menu
-- Large desktop windows for Notepad, Calculator, and System Info
-- A visible software mouse cursor
-
-#### Notes About Window Size
-
-The guest resolution is currently **320x200**, so without QEMU scaling it will look physically small on modern displays.
-
-If the desktop feels tiny, use one of these:
-- `-display gtk,zoom-to-fit=on`
-- `-full-screen`
-- QEMU's own zoom controls if your frontend supports them
-
-Inside the guest itself, the bundled application windows are now larger by default and support dragging and resizing.
-
-
----
-
-### **Documentation**
-
-- **`STEP6_7_IMPLEMENTATION.md`**: Complete Step 6 & 7 implementation guide
-- **`STEP5_IPC.md`**: IPC implementation details
-- **`IMPLEMENTATION_SUMMARY.md`**: Feature summary
-- **`ARCHITECTURE.md`**: System architecture
-
----
-
-### **Graphics API**
-
-The graphics system is now centered around a pixel framebuffer in VGA mode:
-
-#### Core Graphics Functions
-- `graphics_init()` - switch to VGA graphics mode
-- `graphics_present()` - copy the backbuffer to VRAM
-- `graphics_clear_screen(color)` - clear the entire backbuffer
-- `graphics_clear_region(x, y, w, h, color)` - clear part of the backbuffer
-
-#### Drawing Primitives
-- `draw_pixel(x, y, color)` - plot one pixel
-- `draw_line(x0, y0, x1, y1, color)` - draw a line
-- `draw_rect(x, y, w, h, color)` - rectangle outline
-- `draw_filled_rect(x, y, w, h, color)` - Solid filled rectangle
-- `draw_char(x, y, ch, color)` - Single character
-- `draw_text(x, y, text, color)` - Text string
-- `draw_text_scaled(x, y, text, color, scale)` - Scaled text
-- `draw_char_with_bg(x, y, ch, fg, bg)` - Character with custom colors
-- `draw_text_with_bg(x, y, text, fg, bg)` - Text with custom colors
-- `draw_cursor(x, y, visible)` - Software mouse cursor
-- `draw_progress_bar(x, y, w, percent, color)` - Visual progress indicator
-
-#### Windowing Helpers
-- `desktop_get_window_content_rect(...)`
-- `desktop_hit_test_window(...)`
-- `desktop_move_window(...)`
-- `desktop_resize_window(...)`
-
----
-
-### **File Structure**
-- **`boot/`**: Contains bootloader code and linker scripts.
-- **`asm/`**: Assembly language source files (GDT, IDT, IRQ, syscalls, exceptions).
-- **`kernel/`**: Contains the kernel source code, organized into subdirectories:
-  - **`kernel/core/`**: Core kernel functions (kernel.c, memory.c, process.c, task.c)
-  - **`kernel/arch/`**: Architecture-specific code (gdt.c, idt.c, isr.c, io_ports.c, 8259_pic.c)
-  - **`kernel/ipc/`**: Inter-process communication (ipc.c, shm.c)
-  - **`kernel/syscall/`**: System call implementation (syscall.c, usermode.c)
-  - **`kernel/browser/`**: Browser-specific functionality (html.c, layout.c, network.c)
-  - **`kernel/ux/`**: User experience layer (ux.c, desktop.c)
-- **`drivers/`**: Hardware drivers, organized by device type:
-- **`drivers/input/`**: Input devices (keyboard.c, mouse.c, **mouse_smooth.c** ⭐NEW⭐, input.c)
-- **`drivers/video/`**: Video drivers (video.c, graphics.c, ui.c, **boot_animation.c** ⭐NEW⭐)
-  - **`drivers/storage/`**: Storage devices (disk.c)
-  - **`drivers/audio/`**: Audio devices (sound.c)
-  - **`drivers/network/`**: Network stack (rtl8139.c, ethernet.c, arp.c, ip.c, icmp.c, tcp.c)
-- **`apps/`**: User applications (notepad.c, calculator.c, sysinfo.c)
-- **`lib/`**: Utility libraries (string.c)
-- **`include/`**: Header files for shared definitions and declarations.
-- **`Makefile`**: Build script for compiling the OS.
-- **`autismos.iso`**: The generated ISO file for the OS.
-
----
-
-### **Troubleshooting**
-
-#### **1. Docker Volume Issues**
-If you cannot see your files inside the Docker container, ensure you are using the correct volume mount syntax:
-- **Windows (PowerShell)**:
-  ```bash
-  docker run --rm -it -v "${PWD}:/env" dev
-  ```
-- **Windows (Command Prompt)**:
-  ```bash
-  docker run --rm -it -v "%cd%:/env" dev
-  ```
-- **Linux/macOS**:
-  ```bash
-  docker run --rm -it -v "$(pwd):/env" dev
-  ```
-
-#### **2. QEMU Window Is Too Small**
-The guest still renders at `320x200`, so the host window can look tiny.
-
-Try:
-```bash
-qemu-system-x86_64 -cdrom autismos.iso -device isa-debug-exit,iobase=0x8900,iosize=0x04 -display gtk,zoom-to-fit=on
+```text
+AutismOS/
+├── .github/workflows/   # CI build (main.yml) and tag release (release.yml)
+├── .gitattributes       # LF line endings for *.sh
+├── asm/                 # Exception/IRQ/syscall stubs, GDT/IDT loaders, user program stub
+├── boot/                # bootloader.asm, grub.cfg, linker.ld
+├── docs/                # Project documentation
+├── drivers/
+│   ├── audio/           # PC speaker
+│   ├── input/           # keyboard, mouse, mouse_smooth, legacy input
+│   ├── network/         # rtl8139, ethernet, arp, ip, icmp, tcp
+│   ├── storage/         # ATA PIO disk helpers
+│   ├── usb/             # xHCI polling driver (USB HID)
+│   ├── video/           # video, graphics, ui, boot_animation, widget, theme
+│   └── timer.c          # PIT timer
+├── include/             # Shared headers
+├── kernel/
+│   ├── arch/            # gdt, idt, isr, io_ports, 8259_pic, pci
+│   ├── core/            # kernel, memory, pmm, vmm, kheap, scheduler, task, process
+│   ├── graphics/        # gfx_server.c
+│   ├── input/           # input_manager.c
+│   ├── ipc/             # ipc, shm
+│   ├── syscall/         # syscall, usermode
+│   └── ux/              # ux, desktop
+├── lib/                 # string, libgfx
+├── Makefile             # Build rules
+├── TODO.md              # Roadmap and open work
+├── tools_build_dualboot_iso.sh
+└── LICENSE              # GPL v3
 ```
 
-Or:
-```bash
-qemu-system-x86_64 -cdrom autismos.iso -device isa-debug-exit,iobase=0x8900,iosize=0x04 -display gtk,zoom-to-fit=on -full-screen
-```
+## Documentation
 
-#### **3. QEMU Exits Immediately**
-Ensure the ISO file (`autismos.iso`) exists in the current directory. If not, rebuild the OS using:
-```bash
-make
-```
+- [docs/README.md](docs/README.md): documentation index
+- [docs/building.md](docs/building.md): prerequisites, build flows, running, debugging
+- [docs/architecture.md](docs/architecture.md), [docs/kernel.md](docs/kernel.md), [docs/drivers.md](docs/drivers.md), [docs/style-guide.md](docs/style-guide.md)
 
----
+Some older documents in `docs/` lag behind the current tree; `building.md` and `README.md` are the current build references.
 
-### **Contributing**
-Contributions are welcome! Feel free to open issues or submit pull requests to improve AutismOS.
+## Contributing
 
----
+Contributions are welcome. Open issues or submit pull requests, and verify changes with a clean build (`make clean && make` or `bash tools_build_dualboot_iso.sh`) before submitting.
 
-### **License**
-This project is licensed under the GNU General Public License (GPL) Version 3. See the `LICENSE` file for details.
+## License
 
----
-
-## **Current Interaction Model**
-
-When the QEMU window has focus:
-- Click windows to focus them
-- Drag by the title bar
-- Click the square button in the title bar to maximize / restore
-- Resize from the lower-right corner
-- Click the start button to open the launcher
-- Click taskbar window buttons to switch focus
-- Click calculator buttons with the mouse
-- Press `1`, `2`, or `3` while the launcher is open to spawn apps
-- Type into the focused app
-
-### **Keyboard Shortcuts**
-
-- `Win` or `` ` `` or `Esc`: open / close the launcher
-- `F1`: open Notepad
-- `F2`: open Calculator
-- `F3`: open System Info
-- `F4`: open the full starter set of apps
-- `Alt+1`: open Notepad
-- `Alt+2`: open Calculator
-- `Alt+3`: open System Info
-- `Tab` or `Alt+Tab`: cycle focus across open windows
-- `Ctrl+W` or `F10`: close the focused window
-- `Ctrl+M` or `F5`: maximize / restore the focused window
-- `Ctrl+T`: toggle the launcher
-- `Ctrl+N`: open the starter set of apps
-- `Ctrl+R` or `F12`: re-focus / raise the current window
-- `Ctrl+Q`: halt the desktop session
+This project is licensed under the GNU General Public License (GPL) Version 3. See the [LICENSE](LICENSE) file for details.

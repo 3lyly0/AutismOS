@@ -1,0 +1,44 @@
+name: Release AutismOS
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          nasm \
+          xorriso \
+          grub-pc-bin \
+          grub-efi-amd64-bin \
+          grub-common \
+          genisoimage \
+          build-essential \
+          libc6-dev \
+          gcc-multilib \
+          libc6-dev-i386 \
+          mtools \
+          openssl \
+          sbsigntool \
+          shim-signed
+
+    - name: Build dual-boot ISO
+      run: bash tools_build_dualboot_iso.sh
+
+    - name: Create GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh release create "${{ github.ref_name }}" autismos.iso --title "AutismOS ${{ github.ref_name }}" --generate-notes

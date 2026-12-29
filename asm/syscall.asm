@@ -7,7 +7,7 @@ section .text
 syscall_int_0x80:
     cli
     push byte 0         ; Error code (not used for syscalls)
-    push byte 0x80      ; Interrupt number
+    push dword 0x80     ; Interrupt number
     
     ; Save all registers
     pusha

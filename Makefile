@@ -19,7 +19,7 @@ MKDIR= mkdir -p
 CP = cp -f
 
 ASM_FLAGS = -f elf32
-CC_FLAGS = $(INCLUDE) -m32 -std=gnu99 -Wall -Wextra -ffreestanding -fno-pie -fno-pic -fno-stack-protector
+CC_FLAGS = $(INCLUDE) -m32 -std=gnu99 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-pic -fno-stack-protector
 LD_FLAGS = -m elf_i386 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
 
 
