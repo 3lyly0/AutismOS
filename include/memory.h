@@ -29,4 +29,16 @@ uint32_t get_physical_addr(uint32_t virt_addr);
 uint32_t memory_get_end(void);
 int memory_is_initialized(void);
 
+// Multiboot2 (UEFI) boot path
+void memory_init_mb2(uint32_t mbi_addr);
+uint32_t get_pte(uint32_t virt_addr);
+
+// Page entry flags (shared with the defines in memory.c)
+#ifndef PAGE_PRESENT
+#define PAGE_PRESENT 0x1
+#endif
+#ifndef PAGE_WRITE
+#define PAGE_WRITE 0x2
+#endif
+
 #endif

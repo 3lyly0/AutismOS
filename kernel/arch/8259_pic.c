@@ -18,7 +18,11 @@ void pic8259_init() {
     outportb(PIC2_DATA, 2);
     outportb(PIC1_DATA, ICW4_8086);
     outportb(PIC2_DATA, ICW4_8086);
-    outportb(PIC1_DATA, a1);
+    /* Restore the previous masks but ALWAYS unmask IRQ0 (PIT) and IRQ2
+     * (cascade). UEFI firmware (OVMF and real boards) masks the legacy
+     * PIC completely before handing control to the bootloader, so the
+     * timer interrupt would never fire on the UEFI boot path. */
+    outportb(PIC1_DATA, a1 & ~0x05);
     outportb(PIC2_DATA, a2);
 }
 

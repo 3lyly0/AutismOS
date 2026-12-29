@@ -13,6 +13,30 @@ section .multiboot
     dd FLAGS
     dd CHECKSUM
 
+; ---------------------------------------------------------------
+; Multiboot 2 header (used by the UEFI boot path via `multiboot2`)
+; Both headers coexist: BIOS GRUB uses `multiboot`, UEFI GRUB uses
+; `multiboot2` — the grub.cfg selects the right command per platform.
+; ---------------------------------------------------------------
+section .multiboot2
+    align 8
+mb2_start:
+    dd 0xE85250D6                          ; magic
+    dd 0                                   ; architecture: i386 protected mode
+    dd (mb2_end - mb2_start)               ; header length
+    dd -(0xE85250D6 + 0 + (mb2_end - mb2_start)) ; checksum
+
+    ; framebuffer tag (type 5): request a linear framebuffer from the firmware
+    dw 5, 1                                ; type = 5, flags = 1 (linear preferred)
+    dd 20                                  ; tag size (8 header + 12 data)
+    dd 0, 0, 0                             ; width, height, depth = any
+
+    ; end tag
+    align 8
+    dw 0, 0                                ; type = 0, flags = 0
+    dd 8                                   ; size
+mb2_end:
+
 section .data
     align 4096
 

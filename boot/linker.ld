@@ -10,6 +10,7 @@ SECTIONS
         __kernel_text_section_start = .;
         code = .; _code = .; __code = .;
         *(.multiboot)
+        *(.multiboot2)
         *(.text*)
         __kernel_text_section_end = .;
     }

@@ -5,6 +5,8 @@
 #include "isr.h"
 #include "memory.h"
 #include "multiboot.h"
+#include "multiboot2.h"
+#include "graphics.h"
 #include "video.h"
 #include "keyboard.h"
 #include "sound.h"
@@ -23,6 +25,10 @@
 #include "mouse_smooth.h"
 
 volatile uint64 g_timer_ticks = 0;
+
+#ifndef PAGE_SIZE
+#define PAGE_SIZE 4096
+#endif
 
 
 
@@ -51,7 +57,100 @@ void timer_interrupt_handler(REGISTERS* r) {
     input_tick();
 }
 
-void kmain(uint32 magic, multiboot_info_t* mbi) {
+/* =========================
+   Multiboot2 helpers (UEFI path)
+   ========================= */
+
+/*
+ * Walk the multiboot2 information block, feed the framebuffer tag into
+ * the graphics backend and remember the memory map tag address.
+ * Returns 1 when a usable linear framebuffer was found.
+ */
+static uint8 mb2_setup_graphics(uint32 mbi_addr) {
+    uint8 found_fb = 0;
+
+
+    uint32 total_size = MB2_INFO_TOTAL_SIZE(mbi_addr);
+    uint32 tag_addr = mbi_addr + 8;      /* skip total_size + reserved */
+
+    while (tag_addr < mbi_addr + total_size) {
+        mb2_tag_t* tag = (mb2_tag_t*)tag_addr;
+        if (tag->type == MB2_TAG_END || tag->size == 0) {
+            break;
+        }
+
+        if (tag->type == MB2_TAG_FRAMEBUFFER && !found_fb) {
+            mb2_fb_tag_t* fb = (mb2_fb_tag_t*)tag_addr;
+            if (fb->fb_type == 1 && (fb->bpp == 32 || fb->bpp == 24) && fb->addr != 0) {
+                debug_print("Framebuffer (MB2): ");
+                debug_print_hex((uint32)fb->width);
+                debug_print("x");
+                debug_print_hex((uint32)fb->height);
+                debug_print("x");
+                debug_print_hex((uint32)fb->bpp);
+                debug_print(" @ 0x");
+                debug_print_hex((uint32)(fb->addr & 0xFFFFFFFF));
+                debug_print("\n");
+                graphics_init_framebuffer(
+                    (uint32)(fb->addr & 0xFFFFFFFF),
+                    fb->pitch,
+                    fb->width,
+                    fb->height,
+                    fb->bpp
+                );
+                found_fb = 1;
+            }
+        }
+
+        tag_addr = (tag_addr + tag->size + 7) & ~7UL;   /* tags are 8-byte aligned */
+    }
+
+    if (!found_fb) {
+        debug_print("No 32bpp linear framebuffer in multiboot2 info\n");
+    }
+    return found_fb;
+}
+
+/* Identity-map the framebuffer range after paging is enabled */
+static void framebuffer_map_after_paging(void) {
+    uint32 base = graphics_fb_get_base();
+    uint32 size = graphics_fb_get_size();
+    if (size == 0) {
+        return;
+    }
+
+    uint32 end = base + size;
+    debug_print("Mapping framebuffer pages: 0x");
+    debug_print_hex(base);
+    debug_print(" - 0x");
+    debug_print_hex(end);
+    debug_print("\n");
+
+    uint32 count = 0;
+    for (uint32 page = base & ~0xFFF; page < end; page += PAGE_SIZE) {
+        map_page(page, page, PAGE_PRESENT | PAGE_WRITE);
+        asm volatile("invlpg (%0)" : : "r"(page) : "memory");
+        count++;
+    }
+    debug_print("FB pages mapped: ");
+    debug_print_hex(count);
+    debug_print("\n");
+    debug_print("PTE @0x80000000 = 0x");
+    debug_print_hex(get_pte(0x80000000));
+    debug_print("  PTE @0x80001000 = 0x");
+    debug_print_hex(get_pte(0x80001000));
+    debug_print("\n");
+}
+
+void kmain(uint32 magic, void* boot_info) {
+    uint8 using_fb = 0;
+    multiboot_info_t* mbi = (multiboot_info_t*)boot_info;
+    uint32 mbi2_addr = (uint32)boot_info;
+
+    if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
+        using_fb = mb2_setup_graphics(mbi2_addr);
+    }
+
     ux_init();
     ux_show_boot_screen();
 
@@ -63,12 +162,20 @@ void kmain(uint32 magic, multiboot_info_t* mbi) {
     );
     timer_init(1000);
 
-    if (magic != MULTIBOOT_MAGIC)
+    if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
+        memory_init_mb2(mbi2_addr);
+    } else if (magic == MULTIBOOT_MAGIC) {
+        memory_init(mbi);
+    } else {
         kernel_panic("Invalid multiboot magic");
+    }
 
-    memory_init(mbi);
     paging_init();
     paging_enable();
+
+    if (using_fb) {
+        framebuffer_map_after_paging();
+    }
 
     keyboard_init();
     syscall_init();
@@ -93,7 +200,6 @@ void kmain(uint32 magic, multiboot_info_t* mbi) {
     
     task_init();
     process_init();
-
     // Initialize desktop
     desktop_init();
     desktop_activate();

@@ -25,6 +25,12 @@ void graphics_init(void);
 uint8 graphics_is_initialized(void);
 void graphics_present(void);
 
+// Linear framebuffer backend (Multiboot2 / UEFI GOP)
+void graphics_init_framebuffer(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp);
+uint8 graphics_is_framebuffer(void);
+uint32 graphics_fb_get_base(void);
+uint32 graphics_fb_get_size(void);
+
 // Low-level pixel primitives
 void draw_pixel(sint32 x, sint32 y, uint8 color);
 void draw_line(sint32 x0, sint32 y0, sint32 x1, sint32 y1, uint8 color);

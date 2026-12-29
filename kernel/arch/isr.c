@@ -112,7 +112,17 @@ void page_fault_handler(REGISTERS *reg) {
     print("EIP: ");
     print_hex(reg->eip);
     print("\n");
-    
+
+    // DEBUG: dump CR3 (active page directory) and CR2
+    uint32_t cr3, cr2;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    asm volatile("mov %%cr2, %0" : "=r"(cr2));
+    print("CR2: ");
+    print_hex(cr2);
+    print("  CR3: ");
+    print_hex(cr3);
+    print("\n");
+
     kernel_panic("Page Fault Exception");
 }
 

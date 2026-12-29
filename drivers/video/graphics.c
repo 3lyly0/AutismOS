@@ -14,6 +14,76 @@
 static uint8 g_backbuffer[FRAMEBUFFER_SIZE];
 static uint8 g_graphics_initialized = 0;
 
+/* ---------------------------------------------------------------
+   Linear framebuffer backend (Multiboot2 / UEFI GOP path).
+   The whole UI keeps drawing into the 320x200 8bpp backbuffer;
+   graphics_present() scales it into the firmware-provided
+   framebuffer, so no UI code needs to know the real resolution.
+   --------------------------------------------------------------- */
+static volatile uint8* g_fb_addr = 0;
+static uint32 g_fb_pitch = 0;
+static uint32 g_fb_width = 0;
+static uint32 g_fb_height = 0;
+static uint32 g_fb_bpp = 0;
+static uint8 g_fb_active = 0;
+
+static uint8 g_pal[256][3];
+static uint8 g_pal_ready = 0;
+
+/* Classic VGA 13h colors for the 16 base palette entries */
+static const uint8 g_ega_palette[16][3] = {
+    {0x00,0x00,0x00},{0x00,0x00,0xA8},{0x00,0xA8,0x00},{0x00,0xA8,0xA8},
+    {0xA8,0x00,0x00},{0xA8,0x00,0xA8},{0xA8,0x54,0x00},{0xA8,0xA8,0xA8},
+    {0x54,0x54,0x54},{0x54,0x54,0xFC},{0x54,0xFC,0x54},{0x54,0xFC,0xFC},
+    {0xFC,0x54,0x54},{0xFC,0x54,0xFC},{0xFC,0xFC,0x54},{0xFC,0xFC,0xFC}
+};
+
+static void fb_palette_init(void) {
+    if (g_pal_ready) {
+        return;
+    }
+
+    uint32 i;
+    for (i = 0; i < 16; i++) {
+        g_pal[i][0] = g_ega_palette[i][0];
+        g_pal[i][1] = g_ega_palette[i][1];
+        g_pal[i][2] = g_ega_palette[i][2];
+    }
+
+    /* grayscale ramp */
+    for (i = 16; i < 32; i++) {
+        uint8 v = (uint8)(((i - 16) * 63) / 15);
+        g_pal[i][0] = v;
+        g_pal[i][1] = v;
+        g_pal[i][2] = v;
+    }
+
+    /* simple hue sweep for the remaining entries */
+    for (i = 32; i < 250; i++) {
+        uint32 h = ((i - 32) * 6) / 218;   /* 0..5 */
+        uint32 t = ((i - 32) % 218) * 255 / 218;
+        switch (h) {
+            case 0: g_pal[i][0]=255; g_pal[i][1]=t;    g_pal[i][2]=0;    break;
+            case 1: g_pal[i][0]=255-t; g_pal[i][1]=255; g_pal[i][2]=0;   break;
+            case 2: g_pal[i][0]=0;    g_pal[i][1]=255;  g_pal[i][2]=t;   break;
+            case 3: g_pal[i][0]=0;    g_pal[i][1]=255-t; g_pal[i][2]=255; break;
+            case 4: g_pal[i][0]=t;    g_pal[i][1]=0;    g_pal[i][2]=255; break;
+            default: g_pal[i][0]=255; g_pal[i][1]=0;    g_pal[i][2]=255-t; break;
+        }
+    }
+
+    for (i = 250; i < 255; i++) {
+        g_pal[i][0] = 0;
+        g_pal[i][1] = 0;
+        g_pal[i][2] = 0;
+    }
+    g_pal[255][0] = 0xFF;
+    g_pal[255][1] = 0xFF;
+    g_pal[255][2] = 0xFF;
+
+    g_pal_ready = 1;
+}
+
 static const uint8 g_font[95][5] = {
     {0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5F,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},
     {0x14,0x7F,0x14,0x7F,0x14},{0x24,0x2A,0x7F,0x2A,0x12},{0x23,0x13,0x08,0x64,0x62},
@@ -106,7 +176,69 @@ void graphics_present(void) {
         return;
     }
 
+    if (g_fb_active && g_fb_bpp == 32) {
+        /* nearest-neighbor scale of the 320x200 backbuffer into the fb */
+        for (uint32 fy = 0; fy < g_fb_height; fy++) {
+            uint32 sy = (fy * SCREEN_HEIGHT) / g_fb_height;
+            volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
+            for (uint32 fx = 0; fx < g_fb_width; fx++) {
+                uint32 sx = (fx * SCREEN_WIDTH) / g_fb_width;
+                uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
+                /* direct-color GOP framebuffers (type 1) use BGRx byte order */
+                volatile uint32* px = (volatile uint32*)(row + fx * 4);
+                *px = ((uint32)g_pal[c][2] << 16) |
+                      ((uint32)g_pal[c][1] << 8)  |
+                       (uint32)g_pal[c][0];
+            }
+        }
+        return;
+    }
+
+    if (g_fb_active && g_fb_bpp == 24) {
+        for (uint32 fy = 0; fy < g_fb_height; fy++) {
+            uint32 sy = (fy * SCREEN_HEIGHT) / g_fb_height;
+            volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
+            for (uint32 fx = 0; fx < g_fb_width; fx++) {
+                uint32 sx = (fx * SCREEN_WIDTH) / g_fb_width;
+                uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
+                volatile uint8* px = row + fx * 3;
+                px[0] = g_pal[c][0];   /* blue */
+                px[1] = g_pal[c][1];   /* green */
+                px[2] = g_pal[c][2];   /* red */
+            }
+        }
+        return;
+    }
+
     memcpy((void*)VGA_MEMORY, g_backbuffer, FRAMEBUFFER_SIZE);
+}
+
+uint8 graphics_is_framebuffer(void) {
+    return g_fb_active;
+}
+
+uint32 graphics_fb_get_base(void) {
+    return (uint32)g_fb_addr;
+}
+
+uint32 graphics_fb_get_size(void) {
+    if (!g_fb_active) {
+        return 0;
+    }
+    return g_fb_pitch * g_fb_height;
+}
+
+void graphics_init_framebuffer(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp) {
+    fb_palette_init();
+    g_fb_addr = (volatile uint8*)addr;
+    g_fb_pitch = pitch;
+    g_fb_width = width;
+    g_fb_height = height;
+    g_fb_bpp = bpp;
+    g_fb_active = 1;
+    memset(g_backbuffer, COLOR_BLACK, sizeof(g_backbuffer));
+    g_graphics_initialized = 1;
+    graphics_present();
 }
 
 void graphics_init(void) {

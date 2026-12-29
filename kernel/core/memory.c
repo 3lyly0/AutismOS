@@ -5,6 +5,8 @@
 #include "io_ports.h"
 #include "kernel.h"
 #include "multiboot.h"
+#include "multiboot2.h"
+#include "pmm.h"
 
 
 #define PAGE_SIZE 4096
@@ -29,6 +31,13 @@ typedef struct page_directory page_directory_t;
 
 static uint8_t memory_bitmap[BITMAP_SIZE];
 static page_directory_t kernel_page_directory __attribute__((aligned(4096)));
+
+/* Spare 4KB-aligned page tables for runtime mappings (framebuffer etc.).
+ * The CPU requires page tables to be 4KB-aligned; kmalloc() does not
+ * guarantee that, so we keep a dedicated aligned pool instead. */
+#define MAX_EXTRA_PAGE_TABLES 16
+static uint32_t g_extra_page_tables[MAX_EXTRA_PAGE_TABLES][PAGE_TABLE_SIZE] __attribute__((aligned(4096)));
+static int g_extra_table_count = 0;
 uint32_t first_page_table[PAGE_TABLE_SIZE] __attribute__((aligned(4096)));
 
 static uint32_t memory_end = 0;
@@ -271,13 +280,14 @@ void map_page_in_directory(page_directory_t* dir, uint32_t virt_addr, uint32_t p
             kernel_panic("Page directory inconsistent: entry set but table NULL");
         }
         
-        // Allocate a new page table
-        // Note: kmalloc is provided by kheap.c
-        extern void* kmalloc(size_t size);
-        uint32_t* new_table = (uint32_t*)kmalloc(PAGE_TABLE_SIZE * sizeof(uint32_t));
-        if (!new_table) {
-            kernel_panic("Failed to allocate page table");
+        // Allocate a new page table from a static pool.
+        // Page tables MUST be 4KB-aligned (the CPU indexes them by page
+        // number), and kmalloc() does not guarantee alignment.
+        if (g_extra_table_count >= MAX_EXTRA_PAGE_TABLES) {
+            kernel_panic("Out of spare page tables");
         }
+        uint32_t* new_table = g_extra_page_tables[g_extra_table_count++];
+        memset(new_table, 0, PAGE_TABLE_SIZE * sizeof(uint32_t));
         memset(new_table, 0, PAGE_TABLE_SIZE * sizeof(uint32_t));
         
         // Update directory entry
@@ -294,26 +304,29 @@ uint32_t memory_get_end(void) {
     return memory_end;
 }
 
+// Debug: read back a page table entry from the kernel directory
+uint32_t get_pte(uint32_t virt_addr) {
+    uint32_t dir_index = virt_addr / (PAGE_SIZE * PAGE_TABLE_SIZE);
+    uint32_t table_index = (virt_addr / PAGE_SIZE) % PAGE_TABLE_SIZE;
+    if (!kernel_page_directory.tables[dir_index]) {
+        return 0;
+    }
+    return kernel_page_directory.tables[dir_index][table_index];
+}
+
 // Check if memory is initialized
 int memory_is_initialized(void) {
     return memory_initialized;
 }
 
-void memory_init(multiboot_info_t *mbi) {
-    memset(memory_bitmap, 0, BITMAP_SIZE);
-
-    for (int i = 0; i < TOTAL_PAGES; i++) {
-        set_page_free(i);
-    }
-    
-    multiboot_parse_memory_map(mbi);
-    
+/* Common post-mmap initialization shared by BIOS and UEFI boot paths */
+static void memory_init_finalize(void) {
     uint32_t kernel_start = (uint32_t)&__kernel_section_start;
     uint32_t kernel_end = (uint32_t)&__kernel_section_end;
-    
+
     uint32_t kernel_start_page = kernel_start / PAGE_SIZE;
     uint32_t kernel_end_page = (kernel_end + PAGE_SIZE - 1) / PAGE_SIZE;
-    
+
     for (uint32_t i = 0; i <= kernel_end_page; i++) {
         set_page_used(i);
     }
@@ -325,15 +338,82 @@ void memory_init(multiboot_info_t *mbi) {
         set_page_used(i);
     }
     kheap_init((void*)(heap_start_page * PAGE_SIZE), heap_page_count * PAGE_SIZE);
-    
+
     debug_print("Memory initialized\n");
     debug_print("Kernel pages marked as used: ");
     debug_print_hex(kernel_start_page);
     debug_print(" - ");
     debug_print_hex(kernel_end_page);
     debug_print("\n");
-    
+
     memory_initialized = 1;
+}
+
+void memory_init(multiboot_info_t *mbi) {
+    memset(memory_bitmap, 0, BITMAP_SIZE);
+
+    for (int i = 0; i < TOTAL_PAGES; i++) {
+        set_page_free(i);
+    }
+
+    multiboot_parse_memory_map(mbi);
+
+    memory_init_finalize();
+}
+
+/* ---------------------------------------------------------------
+   Multiboot2 (UEFI boot path): same result as memory_init() but the
+   information block is a tag list instead of the multiboot1 struct.
+   --------------------------------------------------------------- */
+void multiboot2_parse_memory_map(uint32_t mbi_addr) {
+    debug_print("\n=== Memory Map (Multiboot2) ===\n");
+
+    uint32_t total_size = MB2_INFO_TOTAL_SIZE(mbi_addr);
+    uint32_t tag_addr = mbi_addr + 8;   /* skip total_size + reserved */
+
+    while (tag_addr < mbi_addr + total_size) {
+        mb2_tag_t* tag = (mb2_tag_t*)tag_addr;
+        if (tag->type == MB2_TAG_END || tag->size == 0) {
+            break;
+        }
+
+        if (tag->type == MB2_TAG_MMAP) {
+            mb2_mmap_tag_t* mt = (mb2_mmap_tag_t*)tag_addr;
+            uint8_t* p = (uint8_t*)(tag_addr + sizeof(mb2_mmap_tag_t));
+            uint8_t* end = (uint8_t*)(tag_addr + tag->size);
+
+            while (p + mt->entry_size <= end) {
+                mb2_mmap_entry_t* entry = (mb2_mmap_entry_t*)p;
+
+                if (entry->type == MB2_MEMORY_AVAILABLE) {
+                    uint64_t end64 = entry->base + entry->length;
+                    if (end64 > memory_end && end64 < 0x100000000ULL) {
+                        memory_end = (uint32_t)end64;
+                    }
+                }
+
+                p += mt->entry_size;
+            }
+        }
+
+        tag_addr = (tag_addr + tag->size + 7) & ~7UL;   /* tags are 8-byte aligned */
+    }
+
+    debug_print("Detected memory end: 0x");
+    debug_print_hex(memory_end);
+    debug_print("\n");
+}
+
+void memory_init_mb2(uint32_t mbi_addr) {
+    memset(memory_bitmap, 0, BITMAP_SIZE);
+
+    for (int i = 0; i < TOTAL_PAGES; i++) {
+        set_page_free(i);
+    }
+
+    multiboot2_parse_memory_map(mbi_addr);
+
+    memory_init_finalize();
 }
 
 void map_page(uint32_t virt_addr, uint32_t phys_addr, uint32_t flags) {
