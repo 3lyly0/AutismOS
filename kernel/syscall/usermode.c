@@ -12,6 +12,16 @@ static void* user_heap_current = NULL;
 #define USER_SS_SEL ((GDT_USER_DATA_SEL) | 3)
 #define USER_CS_SEL ((GDT_USER_CODE_SEL) | 3)
 
+/* Compile-time invariants for the ring-3 scaffold. */
+typedef char assert_user_space_start_aligned[(USER_SPACE_START & 0xFFFULL) == 0 ? 1 : -1];
+typedef char assert_user_space_end_aligned[(USER_SPACE_END & 0xFFFULL) == 0 ? 1 : -1];
+typedef char assert_user_space_order[(USER_SPACE_START < USER_SPACE_END) ? 1 : -1];
+typedef char assert_user_space_below_2g[(USER_SPACE_END <= 0x80000000ULL) ? 1 : -1];
+typedef char assert_user_space_above_heap[(USER_SPACE_START >= 0x00400000ULL) ? 1 : -1];
+typedef char assert_user_ss_rpl3[((USER_SS_SEL & 3) == 3) ? 1 : -1];
+typedef char assert_user_cs_rpl3[((USER_CS_SEL & 3) == 3) ? 1 : -1];
+typedef char assert_user_selectors_gdt[((USER_SS_SEL & 4) == 0 && (USER_CS_SEL & 4) == 0) ? 1 : -1];
+
 // Initialize user mode subsystem
 void usermode_init(void) {
     user_heap_current = (void *)(uintptr_t)USER_SPACE_START;
@@ -67,7 +77,15 @@ void* allocate_user_memory(size_t size) {
 
 // Switch to user mode
 // This function builds a 64-bit IRETQ frame and enters Ring 3.
+// Compile-only scaffolding: runtime ring-3 entry remains deferred (unreachable
+// from kmain) until per-process address spaces and TSS rsp0 are fully wired.
 void switch_to_user_mode(uint64_t entry_point, uint64_t user_stack) {
+    if (entry_point < USER_SPACE_START || entry_point >= USER_SPACE_END ||
+        user_stack < USER_SPACE_START || user_stack >= USER_SPACE_END ||
+        (user_stack & 0xFULL) != 0) {
+        kernel_panic("Invalid user mode entry or stack");
+    }
+
     print("Switching to user mode...\n");
     print("Entry point: 0x");
     print_hex64(entry_point);

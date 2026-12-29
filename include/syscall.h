@@ -4,7 +4,9 @@
 #include "types.h"
 #include "isr.h"
 
-// Syscall numbers
+// int 0x80 user ABI (64-bit): number in RAX, args in RBX/RCX/..., result in RAX.
+// asm/syscall.asm saves the full REGISTERS frame; DPL3 callers enter via a
+// 64-bit iretq return path. Runtime ring-3 execution is compile-only/deferred.
 #define SYS_WRITE      1
 #define SYS_SEND       2  // Send IPC message (Step 5)
 #define SYS_RECV       3  // Receive IPC message - blocking (Step 5)

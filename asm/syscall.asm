@@ -7,9 +7,10 @@ section .text
 ;   r15 r14 r13 r12 r11 r10 r9 r8 rbp rdi rsi rdx rcx rbx rax
 ;   int_no err_code rip cs rflags rsp ss
 ;
-; In 64-bit mode the CPU pushes the full 5-qword IRET frame (RIP, CS, RFLAGS,
-; RSP, SS) for both same-privilege and ring-3 interrupts. After pushing
-; err_code and int_no the stack matches REGISTERS once SAVE_GPRS runs.
+; On a ring-3 -> ring-0 interrupt the CPU pushes the full 5-qword IRET frame
+; (RIP, CS, RFLAGS, RSP, SS). After pushing err_code and int_no the stack
+; matches REGISTERS once SAVE_GPRS runs. Same-privilege (CPL0) int 0x80 is
+; not supported by this stub and is never issued (runtime ring-3 is deferred).
 %macro SAVE_GPRS 0
     push rax
     push rbx

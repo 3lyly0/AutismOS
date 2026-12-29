@@ -47,9 +47,10 @@ process_t* process_create(void (*entry_point)(void), uint32 is_user_mode) {
         return NULL;
     }
     
-    // If this is a user mode process, we'd set up user space here
-    // For now, we just create kernel mode processes
-    (void)is_user_mode;  // Suppress unused warning
+    // Runtime ring-3 process creation is deferred: no per-process address
+    // space/loader yet. is_user_mode is documented in process.h and ignored;
+    // all processes created here run as kernel tasks.
+    (void)is_user_mode;
     
     // Create main thread for this process
     // Note: We'll create the task but manage it through the process

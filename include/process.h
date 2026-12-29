@@ -18,6 +18,8 @@ typedef struct process {
 } process_t;
 
 // Process management functions
+// Note: is_user_mode is currently accepted but ignored; runtime ring-3 process
+// loading is deferred (Phase 1 keeps only the 64-bit syscall/usermode scaffold).
 void process_init(void);
 process_t* process_create(void (*entry_point)(void), uint32 is_user_mode);
 process_t* process_get_current(void);

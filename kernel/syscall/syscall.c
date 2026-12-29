@@ -8,6 +8,21 @@
 #include "task.h"
 #include "shm.h"
 
+/* Compile-time check that the fixed 64-bit REGISTERS layout matches the
+ * push order in asm/syscall.asm and asm/exception.asm. */
+#define STATIC_ASSERT(name, cond) typedef char static_assert_##name[(cond) ? 1 : -1]
+STATIC_ASSERT(registers_size, sizeof(REGISTERS) == 22 * sizeof(uint64_t));
+STATIC_ASSERT(registers_r15, offsetof(REGISTERS, r15) == 0 * 8);
+STATIC_ASSERT(registers_rax, offsetof(REGISTERS, rax) == 14 * 8);
+STATIC_ASSERT(registers_int_no, offsetof(REGISTERS, int_no) == 15 * 8);
+STATIC_ASSERT(registers_err_code, offsetof(REGISTERS, err_code) == 16 * 8);
+STATIC_ASSERT(registers_rip, offsetof(REGISTERS, rip) == 17 * 8);
+STATIC_ASSERT(registers_cs, offsetof(REGISTERS, cs) == 18 * 8);
+STATIC_ASSERT(registers_rflags, offsetof(REGISTERS, rflags) == 19 * 8);
+STATIC_ASSERT(registers_rsp, offsetof(REGISTERS, rsp) == 20 * 8);
+STATIC_ASSERT(registers_ss, offsetof(REGISTERS, ss) == 21 * 8);
+#undef STATIC_ASSERT
+
 /* Lower-half canonical user address limit: addresses below 2^47 are canonical
  * when upper bits are zero. */
 #define USER_CANONICAL_LIMIT 0x0000800000000000ULL
