@@ -27,6 +27,8 @@ void graphics_present(void);
 
 // Linear framebuffer backend (Multiboot2 / UEFI GOP)
 void graphics_init_framebuffer(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp);
+void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
+                                  uint32 red_pos, uint32 green_pos, uint32 blue_pos);
 uint8 graphics_is_framebuffer(void);
 uint32 graphics_fb_get_base(void);
 uint32 graphics_fb_get_size(void);
