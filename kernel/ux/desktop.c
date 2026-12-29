@@ -60,10 +60,6 @@ static void desktop_draw_maximize_button(const window_t* w);
 static int point_in_rect(sint32 x, sint32 y, sint32 rx, sint32 ry, sint32 rw, sint32 rh);
 static window_t* desktop_find_window_by_id(uint32 window_id);
 static void desktop_get_workspace_rect(rect_t* rect);
-static void desktop_handle_menu_click(sint32 x, sint32 y);
-static int desktop_handle_taskbar_click(sint32 x, sint32 y);
-static void desktop_begin_window_interaction(window_t* w, desktop_hit_region_t hit, sint32 x, sint32 y);
-static void desktop_continue_window_interaction(sint32 x, sint32 y, uint8 buttons);
 
 // ============================================================================
 // Helper Functions

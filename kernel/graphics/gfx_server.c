@@ -164,12 +164,14 @@ static void handle_draw_rect(gfx_message_t* msg, gfx_response_t* resp, int fille
     }
     
     /* Draw to window buffer */
-    for (uint32_t y = req->y; y < req->y + req->height && y < win->height; y++) {
-        for (uint32_t x = req->x; x < req->x + req->width && x < win->width; x++) {
+    uint32_t rx = (uint32_t)req->x;
+    uint32_t ry = (uint32_t)req->y;
+    for (uint32_t y = ry; y < ry + req->height && y < win->height; y++) {
+        for (uint32_t x = rx; x < rx + req->width && x < win->width; x++) {
             /* For outline, only draw edges */
             if (!filled && 
-                x != req->x && x != req->x + req->width - 1 &&
-                y != req->y && y != req->y + req->height - 1) {
+                x != rx && x != rx + req->width - 1 &&
+                y != ry && y != ry + req->height - 1) {
                 continue;
             }
             win->buffer[y * win->width + x] = req->color;

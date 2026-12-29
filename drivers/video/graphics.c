@@ -20,9 +20,11 @@ static uint8 g_graphics_initialized = 0;
    graphics_present() scales it into the firmware-provided
    framebuffer, so no UI code needs to know the real resolution.
    --------------------------------------------------------------- */
+#define FB_MAP_MAX_WIDTH  2560
+#define FB_MAP_MAX_HEIGHT 1440
 static volatile uint8* g_fb_addr = 0;
-static uint32 g_xmap[2560];            /* fb column -> backbuffer column */
-static uint32 g_ymap[1440];            /* fb row    -> backbuffer row    */
+static uint32 g_xmap[FB_MAP_MAX_WIDTH];   /* fb column -> backbuffer column */
+static uint32 g_ymap[FB_MAP_MAX_HEIGHT];  /* fb row    -> backbuffer row    */
 static uint32 g_fb_pitch = 0;
 static uint32 g_fb_width = 0;
 static uint32 g_fb_height = 0;
@@ -408,12 +410,17 @@ void graphics_present(void) {
         return;
     }
 
+    uint32 fb_width = g_fb_width;
+    uint32 fb_height = g_fb_height;
+    if (fb_width > FB_MAP_MAX_WIDTH) fb_width = FB_MAP_MAX_WIDTH;
+    if (fb_height > FB_MAP_MAX_HEIGHT) fb_height = FB_MAP_MAX_HEIGHT;
+
     if (g_fb_active && g_fb_bpp == 32) {
         /* nearest-neighbor scale via precomputed maps (no per-pixel div) */
-        for (uint32 fy = 0; fy < g_fb_height; fy++) {
+        for (uint32 fy = 0; fy < fb_height; fy++) {
             uint32 sy = g_ymap[fy];
             volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
-            for (uint32 fx = 0; fx < g_fb_width; fx++) {
+            for (uint32 fx = 0; fx < fb_width; fx++) {
                 uint32 sx = g_xmap[fx];
                 uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
                 uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
@@ -427,10 +434,10 @@ void graphics_present(void) {
     }
 
     if (g_fb_active && g_fb_bpp == 24) {
-        for (uint32 fy = 0; fy < g_fb_height; fy++) {
+        for (uint32 fy = 0; fy < fb_height; fy++) {
             uint32 sy = g_ymap[fy];
             volatile uint8* row = g_fb_addr + fy * g_fb_pitch;
-            for (uint32 fx = 0; fx < g_fb_width; fx++) {
+            for (uint32 fx = 0; fx < fb_width; fx++) {
                 uint32 sx = g_xmap[fx];
                 uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
                 uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
@@ -489,10 +496,14 @@ void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
                             uint32 px = base_x + col * scale + sx;
                             uint32 py = y + row * scale + sy;
                             if (px >= g_fb_width || py >= g_fb_height) continue;
+                            uint32 pixel = ((uint32)r << g_fb_red_pos) |
+                                           ((uint32)gr << g_fb_green_pos) |
+                                           ((uint32)b << g_fb_blue_pos);
                             volatile uint8* p = g_fb_addr + py * g_fb_pitch + px * pix_bytes;
-                            p[0] = b;
-                            p[1] = gr;
-                            p[2] = r;
+                            p[0] = (uint8)(pixel & 0xFF);
+                            p[1] = (uint8)((pixel >> 8) & 0xFF);
+                            p[2] = (uint8)((pixel >> 16) & 0xFF);
+                            if (pix_bytes == 4) p[3] = 0x00;
                         }
                     }
                 }
@@ -511,15 +522,17 @@ void graphics_init_framebuffer_ex(uint32 addr, uint32 pitch, uint32 width, uint3
     g_fb_red_pos = red_pos;
     g_fb_green_pos = green_pos;
     g_fb_blue_pos = blue_pos;
+    if (width > FB_MAP_MAX_WIDTH) width = FB_MAP_MAX_WIDTH;
+    if (height > FB_MAP_MAX_HEIGHT) height = FB_MAP_MAX_HEIGHT;
     g_fb_addr = (volatile uint8*)addr;
     g_fb_pitch = pitch;
     g_fb_width = width;
     g_fb_height = height;
     g_fb_bpp = bpp;
-    for (uint32 fx = 0; fx < width && fx < 2560; fx++) {
+    for (uint32 fx = 0; fx < width; fx++) {
         g_xmap[fx] = (fx * SCREEN_WIDTH) / width;
     }
-    for (uint32 fy = 0; fy < height && fy < 1440; fy++) {
+    for (uint32 fy = 0; fy < height; fy++) {
         g_ymap[fy] = (fy * SCREEN_HEIGHT) / height;
     }
     g_fb_active = 1;

@@ -3,4 +3,11 @@ build/
 *.bin
 *.o
 isodir/
+MOK.key
+MOK.pem
+MOK.der
+*.efi
+*.img
+sbat.csv
+grub-early.cfg
 .gitignore_codeql_detected_source_root

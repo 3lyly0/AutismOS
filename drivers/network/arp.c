@@ -7,6 +7,10 @@
 #define ARP_OP_REQUEST     0x0001
 #define ARP_OP_REPLY       0x0002
 
+static uint16 arp_swap16(uint16 v) {
+    return (uint16)((v >> 8) | (v << 8));
+}
+
 typedef struct __attribute__((packed)) {
     uint16 htype;
     uint16 ptype;
@@ -39,13 +43,13 @@ void arp_set_ip(uint32 ip) {
 void arp_request(uint32 ip) {
     arp_packet_t arp;
     
-    arp.htype = (ARP_HTYPE_ETHERNET >> 8) | (ARP_HTYPE_ETHERNET << 8);
-    arp.ptype = (ARP_PTYPE_IPV4 >> 8) | (ARP_PTYPE_IPV4 << 8);
+    arp.htype = arp_swap16(ARP_HTYPE_ETHERNET);
+    arp.ptype = arp_swap16(ARP_PTYPE_IPV4);
     arp.hlen = 6;
     arp.plen = 4;
-    arp.op = (ARP_OP_REQUEST >> 8) | (ARP_OP_REQUEST << 8);
+    arp.op = arp_swap16(ARP_OP_REQUEST);
     
-    uint8* local_mac = ethernet_get_mac();
+    const uint8* local_mac = ethernet_get_mac();
     memcpy(arp.sender_mac, local_mac, 6);
     arp.sender_ip = local_ip;
     
@@ -70,7 +74,7 @@ void arp_receive(uint8* packet, uint16 length) {
     if (length < sizeof(arp_packet_t)) return;
     
     arp_packet_t* arp = (arp_packet_t*)packet;
-    uint16 op = (arp->op >> 8) | (arp->op << 8);
+    uint16 op = arp_swap16(arp->op);
     
     if (arp->target_ip == local_ip) {
         int found = 0;
@@ -98,9 +102,9 @@ void arp_receive(uint8* packet, uint16 length) {
             reply.ptype = arp->ptype;
             reply.hlen = 6;
             reply.plen = 4;
-            reply.op = (ARP_OP_REPLY >> 8) | (ARP_OP_REPLY << 8);
+            reply.op = arp_swap16(ARP_OP_REPLY);
             
-            uint8* local_mac = ethernet_get_mac();
+            const uint8* local_mac = ethernet_get_mac();
             memcpy(reply.sender_mac, local_mac, 6);
             reply.sender_ip = local_ip;
             

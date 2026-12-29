@@ -1,10 +1,10 @@
-NASM = /usr/bin/nasm
+NASM = nasm
 
-CC = /usr/bin/gcc
+CC = gcc
 
-LD = /usr/bin/ld
+LD = ld
 
-GRUB = /usr/bin/grub-mkrescue
+GRUB = grub-mkrescue
 
 LIB = lib
 DRIVERS = drivers
@@ -19,7 +19,7 @@ MKDIR= mkdir -p
 CP = cp -f
 
 ASM_FLAGS = -f elf32
-CC_FLAGS = $(INCLUDE) -m32 -std=gnu99 -Wall -Wextra -ffreestanding 
+CC_FLAGS = $(INCLUDE) -m32 -std=gnu99 -Wall -Wextra -ffreestanding -fno-pie -fno-pic -fno-stack-protector
 LD_FLAGS = -m elf_i386 -T $(BOOT)/linker.ld -nostdlib -z noexecstack
 
 
@@ -41,13 +41,15 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/widget.o $(BUILD)/theme.o
 
 
+.PHONY: all clean
+
 all: $(BUILD) $(OBJECTS)
 	$(LD) $(LD_FLAGS) -o $(TARGET) $(OBJECTS)
-	-grub-file --is-x86-multiboot $(TARGET)
+	grub-file --is-x86-multiboot $(TARGET)
 	$(MKDIR) $(ISO_DIR)/boot/grub
 	$(CP) $(TARGET) $(ISO_DIR)/boot/
 	$(CP) $(BOOT)/grub.cfg $(ISO_DIR)/boot/grub/
-	-$(GRUB) -o $(TARGET_ISO) $(ISO_DIR)
+	$(GRUB) -o $(TARGET_ISO) $(ISO_DIR)
 	rm -rf $(ISO_DIR)
 
 clean:
@@ -55,6 +57,8 @@ clean:
 
 $(BUILD):
 	$(MKDIR) $(BUILD)
+
+$(OBJECTS): | $(BUILD)
 
 
 

@@ -36,14 +36,16 @@ void input_manager_init(void) {
 static void clamp_mouse_position(void) {
     sint32 min_x = 0;
     sint32 min_y = 0;
-    sint32 max_x = SCREEN_WIDTH - 10;
-    sint32 max_y = SCREEN_HEIGHT - 16;
+    sint32 max_x = SCREEN_WIDTH - 1;
+    sint32 max_y = SCREEN_HEIGHT - 1;
     
     if (g_input.mouse.confined) {
         min_x = g_input.mouse.confine_x;
         min_y = g_input.mouse.confine_y;
-        max_x = g_input.mouse.confine_x + g_input.mouse.confine_w - 10;
-        max_y = g_input.mouse.confine_y + g_input.mouse.confine_h - 16;
+        max_x = g_input.mouse.confine_x + g_input.mouse.confine_w - 1;
+        max_y = g_input.mouse.confine_y + g_input.mouse.confine_h - 1;
+        if (max_x < min_x) max_x = min_x;
+        if (max_y < min_y) max_y = min_y;
     }
     
     if (g_input.mouse.x < min_x) g_input.mouse.x = min_x;
@@ -59,24 +61,13 @@ static void clamp_mouse_position(void) {
 void input_post_event(const input_event_t* event) {
     if (!event) return;
     
-    input_queue_t* q = &g_input.queue;
+    input_event_t normalized = *event;
     
-    // Drop event if queue is full
-    if (q->count >= INPUT_QUEUE_SIZE) {
-        return;
-    }
-    
-    // Add to queue
-    q->events[q->tail] = *event;
-    q->tail = (q->tail + 1) % INPUT_QUEUE_SIZE;
-    q->count++;
-    
-    // Update internal state based on event
-    switch (event->type) {
+    // Update internal state based on event (never gated on queue space)
+    switch (normalized.type) {
         case INPUT_EVENT_MOUSE_MOVE: {
-            // Direct delta values - no double processing
-            sint32 dx = event->data.mouse.dx;
-            sint32 dy = event->data.mouse.dy;
+            sint32 dx = normalized.data.mouse.dx;
+            sint32 dy = normalized.data.mouse.dy;
             
             // Apply sensitivity (simple scaling)
             if (g_input.mouse_sensitivity != 5) {
@@ -84,32 +75,35 @@ void input_post_event(const input_event_t* event) {
                 dy = dy * (sint32)g_input.mouse_sensitivity / 5;
             }
             
-            // Update position (Y is inverted for typical mouse movement)
+            // Screen coordinates: X grows right, Y grows down.
             g_input.mouse.x += dx;
-            g_input.mouse.y -= dy;
-            
+            g_input.mouse.y += dy;
             clamp_mouse_position();
             
-            g_input.mouse.buttons = event->data.mouse.buttons;
+            g_input.mouse.buttons = normalized.data.mouse.buttons;
+            normalized.data.mouse.x = g_input.mouse.x;
+            normalized.data.mouse.y = g_input.mouse.y;
+            normalized.data.mouse.dx = dx;
+            normalized.data.mouse.dy = dy;
             break;
         }
         
         case INPUT_EVENT_MOUSE_PRESS:
         case INPUT_EVENT_MOUSE_RELEASE:
-            g_input.mouse.buttons = event->data.mouse.buttons;
+            g_input.mouse.buttons = normalized.data.mouse.buttons;
             break;
             
         case INPUT_EVENT_KEY_PRESS:
         case INPUT_EVENT_KEY_RELEASE:
             // Update modifiers
-            if (event->data.key.keycode == KEY_SHIFT) {
-                g_input.modifiers.shift = (event->type == INPUT_EVENT_KEY_PRESS);
-            } else if (event->data.key.keycode == KEY_CTRL) {
-                g_input.modifiers.ctrl = (event->type == INPUT_EVENT_KEY_PRESS);
-            } else if (event->data.key.keycode == KEY_ALT) {
-                g_input.modifiers.alt = (event->type == INPUT_EVENT_KEY_PRESS);
-            } else if (event->data.key.keycode == KEY_CAPSLOCK) {
-                if (event->type == INPUT_EVENT_KEY_PRESS) {
+            if (normalized.data.key.keycode == KEY_SHIFT) {
+                g_input.modifiers.shift = (normalized.type == INPUT_EVENT_KEY_PRESS);
+            } else if (normalized.data.key.keycode == KEY_CTRL) {
+                g_input.modifiers.ctrl = (normalized.type == INPUT_EVENT_KEY_PRESS);
+            } else if (normalized.data.key.keycode == KEY_ALT) {
+                g_input.modifiers.alt = (normalized.type == INPUT_EVENT_KEY_PRESS);
+            } else if (normalized.data.key.keycode == KEY_CAPSLOCK) {
+                if (normalized.type == INPUT_EVENT_KEY_PRESS) {
                     g_input.modifiers.capslock = !g_input.modifiers.capslock;
                 }
             }
@@ -119,11 +113,21 @@ void input_post_event(const input_event_t* event) {
             break;
     }
     
+    // Add to queue, overwriting the oldest event when full so it never stalls
+    input_queue_t* q = &g_input.queue;
+    if (q->count >= INPUT_QUEUE_SIZE) {
+        q->head = (q->head + 1) % INPUT_QUEUE_SIZE;
+        q->count--;
+    }
+    q->events[q->tail] = normalized;
+    q->tail = (q->tail + 1) % INPUT_QUEUE_SIZE;
+    q->count++;
+
     // Notify listeners
     for (uint32 i = 0; i < g_input.listener_count; i++) {
         input_listener_t* listener = &g_input.listeners[i];
         if (listener->active && listener->callback) {
-            listener->callback(event, listener->user_data);
+            listener->callback(&normalized, listener->user_data);
         }
     }
 }
@@ -137,8 +141,9 @@ static sint32 g_mouse_acc_x = 0;
 static sint32 g_mouse_acc_y = 0;
 
 void input_post_mouse_move(sint32 dx, sint32 dy) {
-    /* scale deltas so the on-screen cursor tracks the physical mouse 1:1
-     * at the framebuffer resolution; clamp inside the virtual screen */
+    /* dx/dy are screen-space deltas (right/down positive). Scale them so the
+     * on-screen cursor tracks the physical mouse at the framebuffer resolution;
+     * position state and clamping happen once in input_post_event(). */
     uint32 fbw = graphics_fb_get_width();
     uint32 fbh = graphics_fb_get_height();
     if (fbw == 0) fbw = SCREEN_WIDTH;
@@ -150,13 +155,6 @@ void input_post_mouse_move(sint32 dx, sint32 dy) {
     dy = g_mouse_acc_y / (sint32)fbh;
     g_mouse_acc_x -= dx * (sint32)fbw;
     g_mouse_acc_y -= dy * (sint32)fbh;
-
-    g_input.mouse.x += dx;
-    g_input.mouse.y += dy;
-    if (g_input.mouse.x < 0) g_input.mouse.x = 0;
-    if (g_input.mouse.y < 0) g_input.mouse.y = 0;
-    if (g_input.mouse.x > (sint32)SCREEN_WIDTH - 1)  g_input.mouse.x = (sint32)SCREEN_WIDTH - 1;
-    if (g_input.mouse.y > (sint32)SCREEN_HEIGHT - 1) g_input.mouse.y = (sint32)SCREEN_HEIGHT - 1;
 
     input_event_t event = {0};
     event.type = INPUT_EVENT_MOUSE_MOVE;

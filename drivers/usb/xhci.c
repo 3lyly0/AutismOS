@@ -53,9 +53,11 @@ static uint32 g_xhci_max_ports = 0;
 static uint8  g_xhci_present = 0;
 static uint8  g_xhci_bus, g_xhci_dev, g_xhci_func;
 static uint32 g_ctrl_bars[8];        /* all xHCI controllers found on PCI  */
+static uint8 g_ctrl_bus[8];
+static uint8 g_ctrl_dev[8];
+static uint8 g_ctrl_func[8];
 static uint32 g_ctrl_count = 0;
 static uint32 g_ctrl_active = 0;     /* 1-based index of the active one    */
-static uint32 g_last_cc = 0;         /* last non-success completion code   */
 static uint32 g_wait_polls = 0;      /* bring-up wait poll counter         */
 
 /* BIOS -> OS handoff: walk xECP, find USBLEGSUP (CapID 1), set the OS
@@ -69,16 +71,19 @@ static void xhci_bios_handoff(volatile uint8* mmio) {
     volatile uint8* cap = mmio + ecp * 4;
     uint32 guard = 64;
     while (guard--) {
-        uint32 id = cap[0] & 0xFF;
-        uint32 next = (cap[0] >> 8) & 0xFF;
+        uint32 capval = rd32(cap, 0);
+        uint32 id = capval & 0xFF;
+        uint32 next = (capval >> 8) & 0xFF;
         if (id == 1) {                                   /* USBLEGSUP */
             volatile uint32* legsup = (volatile uint32*)cap;
+            volatile uint32* ctlsts = (volatile uint32*)(cap + 4);
             uint32 v = *legsup;
             xhci_debug("USB: USBLEGSUP=0x");
             xhci_debug_hex(v);
             xhci_debug("\n");
             if (!(v & (1u << 16))) {                     /* BIOS not owned */
                 *legsup = v | (1u << 24);                /* claim: OS owned */
+                *ctlsts = 0;                             /* disable legacy SMI emulation */
                 xhci_debug("USB: OS owned set\n");
                 return;
             }
@@ -89,9 +94,7 @@ static void xhci_bios_handoff(volatile uint8* mmio) {
                 v = *legsup;
                 if (!(v & (1u << 16))) {
                     xhci_debug("USB: BIOS released controller\n");
-                    /* disable legacy SMI emulation */
-                    volatile uint32* ctlsts = (volatile uint32*)(cap + 4);
-                    *ctlsts = 0;
+                    *ctlsts = 0;                         /* disable legacy SMI emulation */
                     return;
                 }
             }
@@ -100,7 +103,6 @@ static void xhci_bios_handoff(volatile uint8* mmio) {
              * implementations never acknowledge; ports still usually work) */
             v = *legsup;
             *legsup = (v & ~(1u << 16)) | (1u << 24);
-            volatile uint32* ctlsts = (volatile uint32*)(cap + 4);
             *ctlsts = 0;
             return;
         }
@@ -225,7 +227,7 @@ typedef struct usb_dev {
 #define DEV_WAIT_DESC_FULL 8
 #define DEV_WAIT_CONFIG_EP 9
 #define DEV_FAILED       10
-#define DEV_READY         10
+#define DEV_READY        11
 
 
 static trb_t    g_cmd_ring[CMD_RING_SIZE] __attribute__((aligned(64)));
@@ -547,9 +549,6 @@ next_event:
     kick_flush();
 }
 
-static void kick_later(uint32 slot, uint32 epid);
-static void kick_flush(void);
-
 /* --------------------------- deferred doorbells ------------------------
  * Ringing a doorbell from inside the event-ring drain re-enters the same
  * endpoint's kick path in the controller (QEMU asserts on this). All
@@ -664,8 +663,16 @@ void usb_hid_report(uint8 slot, uint8* data, uint32 len) {
         }
         for (uint32 i = 0; i < 8; i++) kbd_prev[i] = data[i];
     } else if (d->is_mouse && len >= 3) {
-        /* USB HID dy is positive-down; the shared pipeline is positive-up */
-        mouse_process_report(data[0] | 0x08, data[1], (uint8)(-(sint8)data[2]));
+        /* USB HID deltas are signed and Y is positive-down. Convert to the
+         * shared PS/2 report format: sign bits live in b0, Y is positive-up. */
+        sint32 usb_dy_up = -(sint32)(sint8)data[2];
+        if (usb_dy_up > 127) usb_dy_up = 127;
+        uint8 b0 = (uint8)(data[0] & 0x07) | 0x08;
+        uint8 dx8 = data[1];
+        uint8 dy8 = (uint8)usb_dy_up;
+        if (dx8 & 0x80) b0 |= 0x10;
+        if (dy8 & 0x80) b0 |= 0x20;
+        mouse_process_report(b0, dx8, dy8);
     }
 }
 
@@ -763,7 +770,7 @@ static void usb_xhci_init_controller(uint32 found_bar, uint8 bus, uint8 dev, uin
     wr_ops(XHCI_CONFIG, (g_xhci_max_slots & 0xFF));
     wr_ops(XHCI_USBCMD, rd_ops(XHCI_USBCMD) | XHCI_USBCMD_RS);
     guard = 1000000;
-    while (!(rd_ops(XHCI_USBSTS) & XHCI_USBSTS_HCH) && guard--) { }
+    while ((rd_ops(XHCI_USBSTS) & XHCI_USBSTS_HCH) && guard--) { }
     xhci_debug("USB: controller running, polling ports\n");
     g_xhci_present = 1;
 }
@@ -778,9 +785,15 @@ void usb_xhci_init(void) {
             uint32 cls = pci_read_long((uint8)bus, (uint8)dev, 0, 0x08) >> 8;
             if ((cls & 0xFFFFFF) != 0x0C0330) continue;
             uint32 lo = pci_read_long((uint8)bus, (uint8)dev, 0, 0x10);
-            uint32 hi = pci_read_long((uint8)bus, (uint8)dev, 0, 0x14);
+            uint32 hi = ((lo & 0x6) == 0x4) ?
+                        pci_read_long((uint8)bus, (uint8)dev, 0, 0x14) : 0;
             if (!(lo & 0x1) && g_ctrl_count < 8) {
-                g_ctrl_bars[g_ctrl_count++] = (lo & 0xFFFFFFF0) | (hi << 16 << 16);
+                uint64_t bar = ((uint64_t)hi << 32) | (uint64_t)(lo & 0xFFFFFFF0u);
+                g_ctrl_bars[g_ctrl_count] = (uint32)bar;
+                g_ctrl_bus[g_ctrl_count] = (uint8)bus;
+                g_ctrl_dev[g_ctrl_count] = (uint8)dev;
+                g_ctrl_func[g_ctrl_count] = 0;
+                g_ctrl_count++;
             }
         }
     }
@@ -793,7 +806,7 @@ void usb_xhci_init(void) {
     for (uint32 c = 0; c < g_ctrl_count; c++) {
         g_ctrl_active = c + 1;
         g_wait_polls = 0;
-        usb_xhci_init_controller(g_ctrl_bars[c], 0, 0, 0);
+        usb_xhci_init_controller(g_ctrl_bars[c], g_ctrl_bus[c], g_ctrl_dev[c], g_ctrl_func[c]);
         /* bring-up wait: state machine driven by usb_poll() */
         while (g_wait_polls < 4000) {
             usb_poll();
@@ -823,32 +836,42 @@ void usb_xhci_init(void) {
     g_ctrl_active = 0;
 }
 
+static void status_putc(char* buf, uint32 size, uint32* pos, char c) {
+    if (*pos + 1 < size) {
+        buf[(*pos)++] = c;
+    }
+}
+
+static void status_puts(char* buf, uint32 size, uint32* pos, const char* s) {
+    while (*s) {
+        status_putc(buf, size, pos, *s++);
+    }
+}
+
 /* on-screen status line, drawn over the desktop (top-left) */
 void usb_draw_status(void) {
     if (!g_xhci_mmio) return;
     char line[128];
     uint32 pos = 0;
-    const char* prefix = "[xHCI] ctrls=";
-    for (uint32 i = 0; prefix[i]; i++) line[pos++] = prefix[i];
-    line[pos++] = '0' + g_ctrl_count;
-    const char* mid = " active=";
-    for (uint32 i = 0; mid[i]; i++) line[pos++] = mid[i];
-    line[pos++] = '0' + g_ctrl_active;
-    const char* ports = " | ";
-    for (uint32 i = 0; ports[i]; i++) line[pos++] = ports[i];
+    status_puts(line, sizeof(line), &pos, "[xHCI] ctrls=");
+    status_putc(line, sizeof(line), &pos, (char)('0' + g_ctrl_count));
+    status_puts(line, sizeof(line), &pos, " active=");
+    status_putc(line, sizeof(line), &pos, (char)('0' + g_ctrl_active));
+    status_puts(line, sizeof(line), &pos, " | ");
     for (uint32 i = 0; i < MAX_SLOTS; i++) {
         if (g_devs[i].state == DEV_READY && g_devs[i].port) {
             const char* kind = g_devs[i].is_keyboard ? "kbd" : (g_devs[i].is_mouse ? "mse" : "dev");
-            line[pos++] = 'P';
-            if (g_devs[i].port >= 10) line[pos++] = '0' + (g_devs[i].port / 10);
-            line[pos++] = '0' + (g_devs[i].port % 10);
-            line[pos++] = ':';
-            for (uint32 j = 0; kind[j]; j++) line[pos++] = kind[j];
-            line[pos++] = ' ';
+            status_putc(line, sizeof(line), &pos, 'P');
+            if (g_devs[i].port >= 10) {
+                status_putc(line, sizeof(line), &pos, (char)('0' + (g_devs[i].port / 10)));
+            }
+            status_putc(line, sizeof(line), &pos, (char)('0' + (g_devs[i].port % 10)));
+            status_putc(line, sizeof(line), &pos, ':');
+            status_puts(line, sizeof(line), &pos, kind);
+            status_putc(line, sizeof(line), &pos, ' ');
         }
     }
-    line[pos] = 0;
-    (void)pos;
+    line[pos] = '\0';
     graphics_draw_text_fb_direct(8, 8, line, 0x40, 0xFF, 0xE0, 2);
 }
 

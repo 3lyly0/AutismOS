@@ -203,7 +203,6 @@ void tcp_receive(uint8* packet, uint16 length, uint32 src_ip) {
     uint16 src_port = htons(header->src_port);
     uint16 dst_port = htons(header->dst_port);
     uint32 seq = htonl(header->seq_num);
-    uint32 ack = htonl(header->ack_num);
     
     // Check if this packet is for our connection
     if (src_ip != active_conn->remote_ip ||

@@ -29,25 +29,71 @@
 set -euo pipefail
 
 # ------------------------------------------------------------------ config
-MOK_KEY="MOK.key"          # MOK private key  (KEEP THIS FILE PRIVATE!)
-MOK_CERT="MOK.pem"         # MOK certificate (PEM)
-SBAT_CSV="sbat.csv"        # SBAT metadata (grub,2 required by modern shims)
+OUT_DIR="${OUT_DIR:-build/uefi}"
+ISO_DIR="$OUT_DIR/isodir"
+
+MOK_KEY="$OUT_DIR/MOK.key"          # MOK private key  (KEEP THIS FILE PRIVATE!)
+MOK_CERT="$OUT_DIR/MOK.pem"         # MOK certificate (PEM)
+MOK_DER="$OUT_DIR/MOK.der"          # MOK certificate (DER, shipped in ISO)
+SBAT_CSV="$OUT_DIR/sbat.csv"        # SBAT metadata (grub,2 required by modern shims)
+GRUB_EARLY="$OUT_DIR/grub-early.cfg"
+GRUB_UNSIGNED="$OUT_DIR/grubx64-unsigned.efi"
+GRUB_SIGNED="$OUT_DIR/grubx64.efi"
+SHIM_EFI="$OUT_DIR/shimx64.efi"
+MM_EFI="$OUT_DIR/mmx64.efi"
+EFI_IMG="$OUT_DIR/efi.img"
+MOK_EMAIL="${MOK_EMAIL:-ali@3lyly0.dev}"
 
 # Tool locations (override via environment when the distro layout differs)
 SHIM_DIR="${SHIM_DIR:-/usr/lib/shim}"
 GRUB_PC_DIR="${GRUB_PC_DIR:-/usr/lib/grub/i386-pc}"
 GRUB_EFI_DIR="${GRUB_EFI_DIR:-/usr/lib/grub/x86_64-efi}"
 
+# ------------------------------------------------------------------ preflight
+require_cmd() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        echo "error: required tool '$1' not found" >&2
+        exit 1
+    fi
+}
+
+require_dir() {
+    if [ ! -d "$1" ]; then
+        echo "error: required directory '$1' not found" >&2
+        exit 1
+    fi
+}
+
+require_file() {
+    if [ ! -f "$1" ]; then
+        echo "error: required file '$1' not found" >&2
+        exit 1
+    fi
+}
+
+for tool in make nasm gcc ld openssl sbsign sbverify grub-mkimage grub-file \
+            grub-mkrescue xorriso mformat mmd mcopy dd; do
+    require_cmd "$tool"
+done
+
+require_dir "$SHIM_DIR"
+require_dir "$GRUB_PC_DIR"
+require_dir "$GRUB_EFI_DIR"
+require_file "$SHIM_DIR/shimx64.efi.signed"
+require_file "$SHIM_DIR/mmx64.efi.signed"
+require_file "$GRUB_PC_DIR/boot_hybrid.img"
+
 # ------------------------------------------------------------------ 1) kernel
 make NASM=nasm CC=gcc GRUB=grub-mkrescue
 
 # ------------------------------------------------------------- 2) staging
-rm -rf isodir
-mkdir -p isodir/boot/grub
-cp -f autismos.bin isodir/boot/
+mkdir -p "$OUT_DIR"
+rm -rf "$ISO_DIR"
+mkdir -p "$ISO_DIR/boot/grub"
+cp -f autismos.bin "$ISO_DIR/boot/"
 
 # Platform-aware grub.cfg: UEFI entry uses multiboot2, BIOS uses multiboot.
-cat > isodir/boot/grub/grub.cfg <<'CFG'
+cat > "$ISO_DIR/boot/grub/grub.cfg" <<'CFG'
 set timeout=0
 if [ "${grub_platform}" == "efi" ]; then
     menuentry "AutismOS (UEFI)" {
@@ -73,7 +119,7 @@ CFG
 # Without -boot-info-table + --grub2-boot-info (step 5) the BIOS chain fails
 # with cdboot's "no boot info" error.
 grub-mkimage -O i386-pc-eltorito -d "$GRUB_PC_DIR" -p '/boot/grub' \
-    -o isodir/boot/grub/eltorito.img \
+    -o "$ISO_DIR/boot/grub/eltorito.img" \
     iso9660 biosdisk part_msdos multiboot multiboot2 normal configfile boot \
     search search_fs_file all_video
 
@@ -82,9 +128,9 @@ grub-mkimage -O i386-pc-eltorito -d "$GRUB_PC_DIR" -p '/boot/grub' \
 if [ ! -f "$MOK_KEY" ]; then
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$MOK_KEY" \
         -out "$MOK_CERT" -days 3650 \
-        -subj "/CN=AutismOS MOK/emailAddress=you@example.com"
+        -subj "/CN=AutismOS MOK/emailAddress=${MOK_EMAIL}"
 fi
-openssl x509 -in "$MOK_CERT" -outform DER -out MOK.der
+openssl x509 -in "$MOK_CERT" -outform DER -out "$MOK_DER"
 
 # 4b) SBAT metadata — modern shims REJECT grub without a .sbat section
 cat > "$SBAT_CSV" <<'SBAT'
@@ -95,38 +141,38 @@ SBAT
 # 4c) lean grub core for UEFI (modules read from the ESP, ~750KB PE).
 #     An embedded early config locates the ESP and hands over to the real
 #     grub.cfg, so the rescue shell is never reached.
-cat > grub-early.cfg <<'EARLY'
+cat > "$GRUB_EARLY" <<'EARLY'
 search --no-floppy --file /boot/grub/grub.cfg --set=root
 set prefix=($root)/boot/grub
 normal
 EARLY
 grub-mkimage -O x86_64-efi -d "$GRUB_EFI_DIR" -p '/EFI/BOOT/grub' \
-    -c grub-early.cfg \
-    -o grubx64-unsigned.efi --disable-shim-lock --sbat "$SBAT_CSV" \
+    -c "$GRUB_EARLY" \
+    -o "$GRUB_UNSIGNED" --disable-shim-lock --sbat "$SBAT_CSV" \
     iso9660 part_msdos multiboot multiboot2 normal configfile boot \
     search search_fs_file all_video
 
 # 4d) sign grub with the MOK key
 sbsign --key "$MOK_KEY" --cert "$MOK_CERT" \
-    --output grubx64.efi grubx64-unsigned.efi
-sbverify --cert "$MOK_CERT" grubx64.efi   # prints "Signature verification OK"
+    --output "$GRUB_SIGNED" "$GRUB_UNSIGNED"
+sbverify --cert "$MOK_CERT" "$GRUB_SIGNED"   # prints "Signature verification OK"
 
 # 4e) shim (Microsoft-signed) + MokManager (Debian-signed) from the distro
-cp -f "$SHIM_DIR/shimx64.efi.signed" shimx64.efi
-cp -f "$SHIM_DIR/mmx64.efi.signed"   mmx64.efi
+cp -f "$SHIM_DIR/shimx64.efi.signed" "$SHIM_EFI"
+cp -f "$SHIM_DIR/mmx64.efi.signed"   "$MM_EFI"
 
 # --------------------------------------------------------- 5) UEFI ESP image
-dd if=/dev/zero of=efi.img bs=1M count=24
-mformat -i efi.img -h 255 -t 192 -s 63 ::
-mmd    -i efi.img ::/EFI ::/EFI/BOOT ::/EFI/BOOT/grub ::/EFI/BOOT/grub/x86_64-efi
-mcopy  -i efi.img shimx64.efi        ::/EFI/BOOT/BOOTX64.EFI   # firmware boots shim
-mcopy  -i efi.img grubx64.efi        ::/EFI/BOOT/grubx64.efi   # shim loads this
-mcopy  -i efi.img mmx64.efi          ::/EFI/BOOT/mmx64.efi     # one-time enrollment
-mcopy  -i efi.img MOK.der            ::/mok.der                # pick in MokManager
-mcopy  -i efi.img isodir/boot/grub/grub.cfg ::/EFI/BOOT/grub/grub.cfg
-mcopy  -i efi.img "$GRUB_EFI_DIR"/*.mod ::/EFI/BOOT/grub/x86_64-efi/
-cp -f efi.img isodir/boot/grub/efi.img
-cp -f MOK.der isodir/MOK.der                                  # also on the ISO root
+dd if=/dev/zero of="$EFI_IMG" bs=1M count=24
+mformat -i "$EFI_IMG" -h 255 -t 192 -s 63 ::
+mmd    -i "$EFI_IMG" ::/EFI ::/EFI/BOOT ::/EFI/BOOT/grub ::/EFI/BOOT/grub/x86_64-efi
+mcopy  -i "$EFI_IMG" "$SHIM_EFI"        ::/EFI/BOOT/BOOTX64.EFI   # firmware boots shim
+mcopy  -i "$EFI_IMG" "$GRUB_SIGNED"     ::/EFI/BOOT/grubx64.efi   # shim loads this
+mcopy  -i "$EFI_IMG" "$MM_EFI"          ::/EFI/BOOT/mmx64.efi     # one-time enrollment
+mcopy  -i "$EFI_IMG" "$MOK_DER"         ::/mok.der                # pick in MokManager
+mcopy  -i "$EFI_IMG" "$ISO_DIR/boot/grub/grub.cfg" ::/EFI/BOOT/grub/grub.cfg
+mcopy  -i "$EFI_IMG" "$GRUB_EFI_DIR"/*.mod ::/EFI/BOOT/grub/x86_64-efi/
+cp -f "$EFI_IMG" "$ISO_DIR/boot/grub/efi.img"
+cp -f "$MOK_DER" "$ISO_DIR/MOK.der"                                  # also on the ISO root
 
 # --------------------------------- 6) unified ISO: MBR + El Torito + EFI part
 xorriso -as mkisofs -o autismos.iso -R -J -V AUTISMOS \
@@ -140,11 +186,11 @@ xorriso -as mkisofs -o autismos.iso -R -J -V AUTISMOS \
     --grub2-boot-info \
     --efi-boot boot/grub/efi.img \
     -efi-boot-part --efi-boot-image \
-    isodir
+    "$ISO_DIR"
 
 echo "==> autismos.iso ready"
 echo "    BIOS CD/USB : boots straight to the desktop (verified in QEMU)"
 echo "    UEFI        : shim -> grub -> kernel; first boot asks for MOK"
 echo "                  enrollment (Enroll key from disk -> mok.der -> Yes)"
-echo "    MOK.key     : keep private; needed to re-sign future grub builds"
-echo "    MOK.der     : the certificate the user enrolls once in MokManager"
+echo "    MOK key     : $MOK_KEY (keep private; needed to re-sign future grub builds)"
+echo "    MOK cert    : $MOK_DER (the certificate the user enrolls once in MokManager)"

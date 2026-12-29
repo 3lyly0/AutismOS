@@ -117,9 +117,9 @@ void mouse_handler(REGISTERS* r __attribute__((unused))) {
  * Process one assembled PS/2-style mouse report (buttons byte, dx, dy).
  * Shared by the PS/2 aux IRQ path and the USB HID mouse driver.
  * bit 3 of b0 must be set (callers OR it in for USB reports).
+ * dy8 is positive-up; input_manager consumes screen-space deltas (down positive).
  */
 void mouse_process_report(uint8 b0, uint8 dx8, uint8 dy8) {
-    {
     // Validate packet: bit 3 of first byte should always be set
     if (!(b0 & MOUSE_PACKET_ALWAYS_1)) {
         return;
@@ -190,8 +190,8 @@ void mouse_process_report(uint8 b0, uint8 dx8, uint8 dy8) {
     
     // Post movement event (only if there's actual movement)
     if (dx != 0 || dy != 0) {
-        input_post_mouse_move(dx, dy);
-    }
+        // Protocol dy is positive-up; screen Y grows downward.
+        input_post_mouse_move(dx, -dy);
     }
 }
 
