@@ -26,6 +26,26 @@ void pic8259_init() {
     outportb(PIC2_DATA, a2);
 }
 
+/* Clear the mask bit for one legacy IRQ (0-15), leaving every other line
+ * unchanged.  Drivers call this so their IRQ is delivered regardless of the
+ * mask state left behind by BIOS or UEFI firmware (OVMF masks all lines). */
+void pic8259_unmask_irq(uint8 irq) {
+    uint16 port;
+    uint8 bit;
+
+    if (irq < 8) {
+        port = PIC1_DATA;
+        bit = irq;
+    } else if (irq < 16) {
+        port = PIC2_DATA;
+        bit = (uint8)(irq - 8);
+    } else {
+        return;
+    }
+
+    outportb(port, (uint8)(inportb(port) & ~(1u << bit)));
+}
+
 
 /* Read the In-Service Register (OCW3): bit 7 = IRQ7/IRQ15 in service.
  * Used to detect spurious IRQ7/IRQ15 interrupts. */

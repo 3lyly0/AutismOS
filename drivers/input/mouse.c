@@ -3,6 +3,7 @@
 #include "input_manager.h"
 #include "io_ports.h"
 #include "isr.h"
+#include "8259_pic.h"
 
 /*
  * Mouse Driver - AutismOS (Refactored)
@@ -263,6 +264,9 @@ void mouse_init(void) {
     
     // Register interrupt handler (IRQ12 = 44 = 32 + 12)
     isr_register_interrupt_handler(IRQ_BASE + 12, mouse_handler);
-    
+
+    // Unmask IRQ12 on the slave PIC (UEFI firmware leaves it masked).
+    pic8259_unmask_irq(12);
+
     g_mouse_driver.initialized = 1;
 }

@@ -3,6 +3,7 @@
 #include "idt.h"
 #include "io_ports.h"
 #include "isr.h"
+#include "8259_pic.h"
 #include "types.h"
 #include "string.h"
 #include "video.h"
@@ -247,6 +248,9 @@ void keyboard_process_scancode(int scancode) {
 
 void keyboard_init(void) {
     isr_register_interrupt_handler(IRQ_BASE + 1, keyboard_handler);
+    /* UEFI firmware leaves the legacy PIC fully masked; unmask IRQ1 so the
+     * PS/2 keyboard interrupt is delivered on both BIOS and UEFI boots. */
+    pic8259_unmask_irq(1);
 }
 
 char kb_getchar(void) {
