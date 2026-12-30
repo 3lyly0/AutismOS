@@ -943,7 +943,7 @@ static int fat_parse_bpb(fat_fs_t *fs) {
         return rc;
     const uint8_t *bpb = g_fat_blkbounce;
     if (bpb[510] != 0x55u || bpb[511] != 0xAAu)
-        return -EINVAL;
+        return -EIO;
 
     uint32_t B = (uint32_t)fat_rd16(bpb + 11);
     if (!fat_is_power_of_two_u32(B) || B < 512u || B > FAT_SECTOR_MAX)
@@ -1155,7 +1155,18 @@ int fat_boot_init(void) {
 
     int rc = fat_mount("/mnt/fat", dev);
     if (rc != VFS_OK) {
-        print("FAT: mount failed\n");
+        print("FAT: mount failed (rc=");
+        if (rc == -EIO)
+            print("-EIO");
+        else if (rc == -EINVAL)
+            print("-EINVAL");
+        else if (rc == -ENOMEM)
+            print("-ENOMEM");
+        else if (rc == -ENOSPC)
+            print("-ENOSPC");
+        else
+            print("error");
+        print(")\n");
         return rc;
     }
 

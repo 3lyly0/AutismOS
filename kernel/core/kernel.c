@@ -29,7 +29,7 @@
 #include "blockdev.h"
 #include "ramdisk.h"
 #include "fat.h"
-#include "disk.h"
+#include "ata.h"
 
 volatile uint64 g_timer_ticks = 0;
 
@@ -270,7 +270,7 @@ void kmain(uint64_t magic, void* boot_info) {
             kernel_panic("ramdisk selftest failed");
         }
     }
-    disk_probe_blockdev();
+    ata_probe();
     fat_boot_init();
 
     /* Draw the boot screen only after the framebuffer (which may live above

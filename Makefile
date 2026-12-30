@@ -43,7 +43,7 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/input.o\
 		$(BUILD)/rtl8139.o $(BUILD)/ethernet.o $(BUILD)/arp.o $(BUILD)/ip.o $(BUILD)/icmp.o $(BUILD)/tcp.o\
 		$(BUILD)/syscall_c.o $(BUILD)/usermode.o $(BUILD)/ux.o $(BUILD)/desktop.o $(BUILD)/kernel.o\
-		$(BUILD)/video.o $(BUILD)/graphics.o $(BUILD)/ui.o $(BUILD)/boot_animation.o $(BUILD)/disk.o $(BUILD)/sound.o $(BUILD)/timer.o\
+		$(BUILD)/video.o $(BUILD)/graphics.o $(BUILD)/ui.o $(BUILD)/boot_animation.o $(BUILD)/ata.o $(BUILD)/sound.o $(BUILD)/timer.o\
 		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o \
 		$(BUILD)/usb_xhci.o \
 		$(BUILD)/widget.o $(BUILD)/theme.o \
@@ -206,8 +206,8 @@ $(BUILD)/theme.o : $(DRIVERS)/video/theme.c
 	$(CC) $(CC_FLAGS) -c $(DRIVERS)/video/theme.c -o $(BUILD)/theme.o
 
 # Storage drivers
-$(BUILD)/disk.o : $(DRIVERS)/storage/disk.c
-	$(CC) $(CC_FLAGS) -c $(DRIVERS)/storage/disk.c -o $(BUILD)/disk.o
+$(BUILD)/ata.o : $(DRIVERS)/storage/ata.c
+	$(CC) $(CC_FLAGS) -c $(DRIVERS)/storage/ata.c -o $(BUILD)/ata.o
 
 # VFS core files
 $(BUILD)/vfs.o : $(KERNEL)/fs/vfs.c
