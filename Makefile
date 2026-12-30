@@ -48,7 +48,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/usb_xhci.o \
 		$(BUILD)/widget.o $(BUILD)/theme.o \
 		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o \
-		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o
+		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o \
+		$(BUILD)/gfx_alloc.o $(BUILD)/gfx_display.o
 
 
 .PHONY: all clean probe64
@@ -118,6 +119,12 @@ $(BUILD)/gfx_font.o : $(KERNEL)/gui/gfx_font.c
 
 $(BUILD)/gfx_selftest.o : $(KERNEL)/gui/gfx_selftest.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_selftest.c -o $(BUILD)/gfx_selftest.o
+
+$(BUILD)/gfx_alloc.o : $(KERNEL)/gui/gfx_alloc.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_alloc.c -o $(BUILD)/gfx_alloc.o
+
+$(BUILD)/gfx_display.o : $(KERNEL)/gui/gfx_display.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_display.c -o $(BUILD)/gfx_display.o
 
 $(BUILD)/memory.o : $(KERNEL)/core/memory.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/memory.c -o $(BUILD)/memory.o

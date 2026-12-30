@@ -10,6 +10,8 @@
 #include "xhci.h"
 #include "graphics.h"
 #include "gfx.h"
+#include "gfx_alloc.h"
+#include "gfx_display.h"
 #include "video.h"
 #include "keyboard.h"
 #include "sound.h"
@@ -259,6 +261,11 @@ void kmain(uint64_t magic, void* boot_info) {
         framebuffer_map_after_paging();
     }
 
+    /* Allocate GUI memory and the native shadow backbuffer only after paging
+     * and heap init; failure logs and falls back to legacy VGA without panic. */
+    gfx_alloc_init();
+    (void)gfx_display_init();
+
     if (gfx_selftest() != 0) {
         kernel_panic("GFX selftest failed");
     }
@@ -283,6 +290,12 @@ void kmain(uint64_t magic, void* boot_info) {
      * 4 GiB on real UEFI firmware) has been identity-mapped uncached. */
     ux_init();
     ux_show_boot_screen();
+
+    /* Native backend selftest stays visible outside the legacy 320x200
+     * desktop region for deterministic QMP screenshot verification. */
+    if (gfx_display_available() && gfx_display_selftest() != 0) {
+        kernel_panic("GFX display backend selftest failed");
+    }
 
     keyboard_init();
     syscall_init();

@@ -1,4 +1,6 @@
 #include "graphics.h"
+#include "gfx.h"
+#include "gfx_display.h"
 #include "video.h"
 #include "types.h"
 #include "string.h"
@@ -11,20 +13,16 @@
 #define FONT_SPACING 1
 #define TITLE_BAR_HEIGHT 18
 
-static uint8 g_backbuffer[FRAMEBUFFER_SIZE];
+static uint8 g_backbuffer[FRAMEBUFFER_SIZE]; /* legacy VGA Mode 13h fallback only */
 static uint8 g_graphics_initialized = 0;
+static uint8 g_legacy_vga = 0;
 
 /* ---------------------------------------------------------------
    Linear framebuffer backend (Multiboot2 / UEFI GOP path).
-   The whole UI keeps drawing into the 320x200 8bpp backbuffer;
-   graphics_present() scales it into the firmware-provided
-   framebuffer, so no UI code needs to know the real resolution.
+   Parameters are recorded early; the 32bpp shadow backbuffer and
+   all native drawing live in kernel/gui/gfx_display.c.
    --------------------------------------------------------------- */
-#define FB_MAP_MAX_WIDTH  2560
-#define FB_MAP_MAX_HEIGHT 1440
 static volatile uint8* g_fb_addr = 0;
-static uint32 g_xmap[FB_MAP_MAX_WIDTH];   /* fb column -> backbuffer column */
-static uint32 g_ymap[FB_MAP_MAX_HEIGHT];  /* fb row    -> backbuffer row    */
 static uint32 g_fb_pitch = 0;
 static uint32 g_fb_width = 0;
 static uint32 g_fb_height = 0;
@@ -402,58 +400,27 @@ static const uint8* glyph_for_char(char ch) {
     return g_font[(uint8)ch - 32];
 }
 
+static gfx_color_t palette_color(uint8 color) {
+    fb_palette_init();
+    return GFX_RGB(g_pal[color][0], g_pal[color][1], g_pal[color][2]);
+}
+
+static gfx_surface_t* native_surface(void) {
+    return gfx_display_available() ? gfx_display_backbuffer() : NULL;
+}
+
 uint8 graphics_is_initialized(void) {
-    return g_graphics_initialized;
+    return (gfx_display_available() || g_legacy_vga) ? 1 : 0;
 }
 
 void graphics_present(void) {
-    if (!g_graphics_initialized) {
+    if (gfx_display_available()) {
+        gfx_display_present_all();
         return;
     }
-
-    uint32 fb_width = g_fb_width;
-    uint32 fb_height = g_fb_height;
-    if (fb_width > FB_MAP_MAX_WIDTH) fb_width = FB_MAP_MAX_WIDTH;
-    if (fb_height > FB_MAP_MAX_HEIGHT) fb_height = FB_MAP_MAX_HEIGHT;
-
-    if (g_fb_active && g_fb_bpp == 32) {
-        /* nearest-neighbor scale via precomputed maps (no per-pixel div) */
-        for (uint32 fy = 0; fy < fb_height; fy++) {
-            uint32 sy = g_ymap[fy];
-            volatile uint8* row = g_fb_addr + (uint64)fy * g_fb_pitch;
-            for (uint32 fx = 0; fx < fb_width; fx++) {
-                uint32 sx = g_xmap[fx];
-                uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
-                uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
-                               ((uint32)g_pal[c][1] << g_fb_green_pos) |
-                               ((uint32)g_pal[c][2] << g_fb_blue_pos);
-                volatile uint32* px = (volatile uint32*)(row + (uint64)fx * 4);
-                *px = pixel;
-            }
-        }
-        return;
+    if (g_legacy_vga) {
+        memcpy((void*)VGA_MEMORY, g_backbuffer, FRAMEBUFFER_SIZE);
     }
-
-    if (g_fb_active && g_fb_bpp == 24) {
-        for (uint32 fy = 0; fy < fb_height; fy++) {
-            uint32 sy = g_ymap[fy];
-            volatile uint8* row = g_fb_addr + (uint64)fy * g_fb_pitch;
-            for (uint32 fx = 0; fx < fb_width; fx++) {
-                uint32 sx = g_xmap[fx];
-                uint8 c = g_backbuffer[sy * SCREEN_WIDTH + sx];
-                uint32 pixel = ((uint32)g_pal[c][0] << g_fb_red_pos) |
-                               ((uint32)g_pal[c][1] << g_fb_green_pos) |
-                               ((uint32)g_pal[c][2] << g_fb_blue_pos);
-                volatile uint8* px = row + (uint64)fx * 3;
-                px[0] = (uint8)(pixel & 0xFF);
-                px[1] = (uint8)((pixel >> 8) & 0xFF);
-                px[2] = (uint8)((pixel >> 16) & 0xFF);
-            }
-        }
-        return;
-    }
-
-    memcpy((void*)VGA_MEMORY, g_backbuffer, FRAMEBUFFER_SIZE);
 }
 
 uint8 graphics_is_framebuffer(void) {
@@ -475,158 +442,116 @@ void graphics_init_framebuffer(uint64 addr, uint32 pitch, uint32 width, uint32 h
     graphics_init_framebuffer_ex(addr, pitch, width, height, bpp, 16, 8, 0);
 }
 
-/* Draw text DIRECTLY into the framebuffer (bypasses the backbuffer).
- * Used for on-screen debug overlays that must survive between frames. */
+/* Draw text through the native backbuffer (never raw VRAM writes). */
 void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
                                   uint8 r, uint8 gr, uint8 b, uint32 scale) {
-    if (!g_fb_active) return;
-    if (g_fb_bpp != 24 && g_fb_bpp != 32) return;
-
-    uint32 pix_bytes = g_fb_bpp / 8;
-    for (uint32 ti = 0; text[ti]; ti++) {
-        char ch = text[ti];
-        if (ch < 32 || ch > 126) ch = '?';
-        const uint8* glyph = g_font[(uint8)ch - 32];
-        uint32 base_x = x + ti * (FONT_WIDTH + FONT_SPACING) * scale;
-        for (uint32 col = 0; col < FONT_WIDTH; col++) {
-            uint8 bits = glyph[col];
-            for (uint32 row = 0; row < FONT_HEIGHT; row++) {
-                if (bits & (1u << row)) {
-                    for (uint32 sx = 0; sx < scale; sx++) {
-                        for (uint32 sy = 0; sy < scale; sy++) {
-                            uint32 px = base_x + col * scale + sx;
-                            uint32 py = y + row * scale + sy;
-                            if (px >= g_fb_width || py >= g_fb_height) continue;
-                            uint32 pixel = ((uint32)r << g_fb_red_pos) |
-                                           ((uint32)gr << g_fb_green_pos) |
-                                           ((uint32)b << g_fb_blue_pos);
-                            volatile uint8* p = g_fb_addr + (uint64)py * g_fb_pitch + (uint64)px * pix_bytes;
-                            p[0] = (uint8)(pixel & 0xFF);
-                            p[1] = (uint8)((pixel >> 8) & 0xFF);
-                            p[2] = (uint8)((pixel >> 16) & 0xFF);
-                            if (pix_bytes == 4) p[3] = 0x00;
-                        }
-                    }
-                }
-            }
-        }
+    gfx_surface_t* s = native_surface();
+    if (!s || !text) {
+        return;
     }
+    gfx_color_t color = GFX_RGB(r, gr, b);
+    gfx_text(s, (sint32)x, (sint32)y, text, color, scale ? scale : 1);
+    gfx_rect_t rect = gfx_rect_make((sint32)x, (sint32)y,
+                                    gfx_text_width(text, scale ? scale : 1),
+                                    gfx_text_height(scale ? scale : 1));
+    gfx_display_present_rect(rect);
 }
 
-/* fb dimensions for coordinate scaling (mouse deltas etc.) */
+/* Native framebuffer dimensions (used for pointer bounds until Step 5.6). */
 uint32 graphics_fb_get_width(void)  { return g_fb_active ? g_fb_width  : SCREEN_WIDTH; }
 uint32 graphics_fb_get_height(void) { return g_fb_active ? g_fb_height : SCREEN_HEIGHT; }
+uint32 graphics_fb_get_pitch(void)  { return g_fb_active ? g_fb_pitch : 0; }
+uint32 graphics_fb_get_bpp(void)    { return g_fb_active ? g_fb_bpp : 0; }
+uint32 graphics_fb_get_red_pos(void)   { return g_fb_red_pos; }
+uint32 graphics_fb_get_green_pos(void) { return g_fb_green_pos; }
+uint32 graphics_fb_get_blue_pos(void)  { return g_fb_blue_pos; }
 
 void graphics_init_framebuffer_ex(uint64 addr, uint32 pitch, uint32 width, uint32 height, uint32 bpp,
                                   uint32 red_pos, uint32 green_pos, uint32 blue_pos) {
     fb_palette_init();
 
     if (addr == 0 || pitch == 0 || width == 0 || height == 0 ||
-        (bpp != 24 && bpp != 32)) {
+        (bpp != 24 && bpp != 32) || width > 8192 || height > 8192) {
         debug_print("FB: invalid linear framebuffer parameters; keeping fallback\n");
         g_fb_active = 0;
         g_fb_map_size = 0;
         return;
     }
 
-    uint32 raw_width = width;
-    uint32 raw_height = height;
-    /* Map size uses the native (pre-clamp) mode: pitch * height bytes. */
-    uint64 map_size = (uint64)pitch * (uint64)raw_height;
-
     g_fb_red_pos = red_pos;
     g_fb_green_pos = green_pos;
     g_fb_blue_pos = blue_pos;
-    if (width > FB_MAP_MAX_WIDTH) width = FB_MAP_MAX_WIDTH;
-    if (height > FB_MAP_MAX_HEIGHT) height = FB_MAP_MAX_HEIGHT;
-    if (width != raw_width || height != raw_height) {
-        debug_print("FB: clamping dimensions ");
-        debug_print_hex64(raw_width);
-        debug_print("x");
-        debug_print_hex64(raw_height);
-        debug_print(" -> ");
-        debug_print_hex64(width);
-        debug_print("x");
-        debug_print_hex64(height);
-        debug_print("\n");
-    }
     g_fb_addr = (volatile uint8*)(uintptr)addr;
     g_fb_pitch = pitch;
     g_fb_width = width;
     g_fb_height = height;
     g_fb_bpp = bpp;
-    g_fb_map_size = map_size;
-    for (uint32 fx = 0; fx < width; fx++) {
-        g_xmap[fx] = (fx * SCREEN_WIDTH) / width;
-    }
-    for (uint32 fy = 0; fy < height; fy++) {
-        g_ymap[fy] = (fy * SCREEN_HEIGHT) / height;
-    }
+    g_fb_map_size = (uint64)pitch * (uint64)height;
     g_fb_active = 1;
-    memset(g_backbuffer, COLOR_BLACK, sizeof(g_backbuffer));
-    g_graphics_initialized = 1;
     /* Do not touch the framebuffer here: its full range is mapped by
-       mmio_map_phys() after paging_init, then the caller presents. */
+       mmio_map_phys() after paging_init, then gfx_display_init() runs. */
 }
 
 void graphics_init(void) {
     write_vga_regs(g_mode_13h_regs);
-    memset(g_backbuffer, COLOR_BLACK, sizeof(g_backbuffer));
+    memset(g_backbuffer, 0, sizeof(g_backbuffer));
+    g_legacy_vga = 1;
     g_graphics_initialized = 1;
     graphics_present();
 }
 
 void draw_pixel(sint32 x, sint32 y, uint8 color) {
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_pixel(s, x, y, palette_color(color));
+        return;
+    }
     if (x < 0 || y < 0 || x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) {
         return;
     }
-
     g_backbuffer[y * SCREEN_WIDTH + x] = color;
 }
 
 void draw_line(sint32 x0, sint32 y0, sint32 x1, sint32 y1, uint8 color) {
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_line(s, x0, y0, x1, y1, palette_color(color));
+        return;
+    }
     sint32 dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
     sint32 sx = (x0 < x1) ? 1 : -1;
     sint32 dy = (y1 > y0) ? -(y1 - y0) : -(y0 - y1);
     sint32 sy = (y0 < y1) ? 1 : -1;
     sint32 err = dx + dy;
-
     for (;;) {
         draw_pixel(x0, y0, color);
-        if (x0 == x1 && y0 == y1) {
-            break;
-        }
-
+        if (x0 == x1 && y0 == y1) break;
         sint32 e2 = err << 1;
-        if (e2 >= dy) {
-            err += dy;
-            x0 += sx;
-        }
-        if (e2 <= dx) {
-            err += dx;
-            y0 += sy;
-        }
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
     }
 }
 
 void graphics_clear_screen(uint8 color) {
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_surface_clear(s, palette_color(color));
+        return;
+    }
     memset(g_backbuffer, color, sizeof(g_backbuffer));
 }
 
 void graphics_clear_region(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
-    if (x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) {
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_fill(s, gfx_rect_make((sint32)x, (sint32)y, w, h), palette_color(color));
         return;
     }
-
+    if (x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) return;
     uint32 max_x = x + w;
     uint32 max_y = y + h;
-    if (max_x > SCREEN_WIDTH) {
-        max_x = SCREEN_WIDTH;
-    }
-    if (max_y > SCREEN_HEIGHT) {
-        max_y = SCREEN_HEIGHT;
-    }
-
+    if (max_x > SCREEN_WIDTH) max_x = SCREEN_WIDTH;
+    if (max_y > SCREEN_HEIGHT) max_y = SCREEN_HEIGHT;
     for (uint32 py = y; py < max_y; py++) {
         uint32 offset = py * SCREEN_WIDTH + x;
         memset(&g_backbuffer[offset], color, max_x - x);
@@ -638,15 +563,16 @@ void draw_filled_rect(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
 }
 
 void draw_rect(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
-    if (w < 2 || h < 2) {
+    if (w < 2 || h < 2) return;
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_stroke_rect(s, gfx_rect_make((sint32)x, (sint32)y, w, h), palette_color(color));
         return;
     }
-
     for (uint32 px = x; px < x + w; px++) {
         draw_pixel((sint32)px, (sint32)y, color);
         draw_pixel((sint32)px, (sint32)(y + h - 1), color);
     }
-
     for (uint32 py = y; py < y + h; py++) {
         draw_pixel((sint32)x, (sint32)py, color);
         draw_pixel((sint32)(x + w - 1), (sint32)py, color);
@@ -654,8 +580,12 @@ void draw_rect(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
 }
 
 void draw_char(uint32 x, uint32 y, char ch, uint8 color) {
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_char(s, (sint32)x, (sint32)y, ch, palette_color(color), 1);
+        return;
+    }
     const uint8* glyph = glyph_for_char(ch);
-
     for (uint32 col = 0; col < FONT_WIDTH; col++) {
         uint8 column_bits = glyph[col];
         for (uint32 row = 0; row < FONT_HEIGHT; row++) {
@@ -667,10 +597,17 @@ void draw_char(uint32 x, uint32 y, char ch, uint8 color) {
 }
 
 void draw_text_scaled(uint32 x, uint32 y, const char* text, uint8 color, uint32 scale) {
-    if (!text || scale == 0) {
+    if (!text || scale == 0) return;
+    gfx_surface_t* s = native_surface();
+    if (s) {
+        gfx_color_t c = palette_color(color);
+        sint32 cx = (sint32)x;
+        while (*text) {
+            gfx_char(s, cx, (sint32)y, *text++, c, scale);
+            cx += (sint32)(6u * scale);
+        }
         return;
     }
-
     uint32 cursor_x = x;
     while (*text) {
         const uint8* glyph = glyph_for_char(*text++);
@@ -680,7 +617,8 @@ void draw_text_scaled(uint32 x, uint32 y, const char* text, uint8 color, uint32 
                 if (column_bits & (1 << row)) {
                     for (uint32 sx = 0; sx < scale; sx++) {
                         for (uint32 sy = 0; sy < scale; sy++) {
-                            draw_pixel((sint32)(cursor_x + col * scale + sx), (sint32)(y + row * scale + sy), color);
+                            draw_pixel((sint32)(cursor_x + col * scale + sx),
+                                       (sint32)(y + row * scale + sy), color);
                         }
                     }
                 }
@@ -691,15 +629,7 @@ void draw_text_scaled(uint32 x, uint32 y, const char* text, uint8 color, uint32 
 }
 
 void draw_text(uint32 x, uint32 y, const char* text, uint8 color) {
-    if (!text) {
-        return;
-    }
-
-    uint32 cursor_x = x;
-    while (*text) {
-        draw_char(cursor_x, y, *text++, color);
-        cursor_x += FONT_WIDTH + FONT_SPACING;
-    }
+    draw_text_scaled(x, y, text, color, 1);
 }
 
 void draw_char_with_bg(uint32 x, uint32 y, char ch, uint8 fg_color, uint8 bg_color) {
@@ -708,10 +638,7 @@ void draw_char_with_bg(uint32 x, uint32 y, char ch, uint8 fg_color, uint8 bg_col
 }
 
 void draw_text_with_bg(uint32 x, uint32 y, const char* text, uint8 fg_color, uint8 bg_color) {
-    if (!text) {
-        return;
-    }
-
+    if (!text) return;
     uint32 cursor_x = x;
     while (*text) {
         draw_char_with_bg(cursor_x, y, *text++, fg_color, bg_color);
@@ -727,24 +654,15 @@ void draw_shadow_box(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
 }
 
 void draw_progress_bar(uint32 x, uint32 y, uint32 w, uint32 percent, uint8 color) {
-    if (w < 4) {
-        return;
-    }
-
-    if (percent > 100) {
-        percent = 100;
-    }
-
+    if (w < 4) return;
+    if (percent > 100) percent = 100;
     draw_rect(x, y, w, 10, COLOR_WHITE);
     draw_filled_rect(x + 1, y + 1, w - 2, 8, COLOR_DARK_GRAY);
     draw_filled_rect(x + 1, y + 1, ((w - 2) * percent) / 100, 8, color);
 }
 
 void draw_cursor(uint32 x, uint32 y, uint8 visible) {
-    if (!visible) {
-        return;
-    }
-
+    if (!visible) return;
     draw_line((sint32)x, (sint32)y, (sint32)x, (sint32)(y + 12), COLOR_WHITE);
     draw_line((sint32)x, (sint32)y, (sint32)(x + 8), (sint32)(y + 8), COLOR_WHITE);
     draw_line((sint32)(x + 2), (sint32)(y + 10), (sint32)(x + 6), (sint32)(y + 14), COLOR_WHITE);

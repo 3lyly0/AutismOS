@@ -1,5 +1,8 @@
 #include "gfx.h"
+#include "gfx_alloc.h"
 #include "string.h"
+
+#define GFX_SURFACE_FLAG_OWNED 0x1u
 
 static gfx_rect_t rect_intersect(gfx_rect_t a, gfx_rect_t b) {
     sint64 ax0 = a.x;
@@ -41,9 +44,43 @@ int gfx_surface_init(gfx_surface_t* s, uint32 width, uint32 height,
     s->stride = stride;
     s->pixels = pixels;
     s->flags = 0;
+    s->alloc_pages = 0;
     s->damage = NULL;
     s->clip = gfx_rect_make(0, 0, width, height);
     return 0;
+}
+
+int gfx_surface_alloc(gfx_surface_t* s, uint32 width, uint32 height) {
+    if (!s || width == 0 || height == 0) {
+        return -1;
+    }
+    uint64 pixels = (uint64)width * (uint64)height;
+    if (pixels > 0x1FFFFFFFu) {
+        return -1;
+    }
+    uint64 bytes = pixels * 4u;
+    gfx_color_t* mem = (gfx_color_t*)gfx_alloc_pages(bytes);
+    if (!mem) {
+        return -1;
+    }
+    if (gfx_surface_init(s, width, height, width, mem) != 0) {
+        gfx_free_pages(mem, bytes);
+        return -1;
+    }
+    s->flags |= GFX_SURFACE_FLAG_OWNED;
+    s->alloc_pages = (uint32)((bytes + 4095u) / 4096u);
+    return 0;
+}
+
+void gfx_surface_free(gfx_surface_t* s) {
+    if (!s) {
+        return;
+    }
+    if ((s->flags & GFX_SURFACE_FLAG_OWNED) && s->pixels && s->alloc_pages) {
+        uint64 bytes = (uint64)s->alloc_pages * 4096u;
+        gfx_free_pages(s->pixels, bytes);
+    }
+    memset(s, 0, sizeof(*s));
 }
 
 void gfx_surface_reset_clip(gfx_surface_t* s) {

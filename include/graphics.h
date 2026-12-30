@@ -35,6 +35,11 @@ uint64 graphics_fb_get_base(void);
 uint64 graphics_fb_get_size(void);
 uint32 graphics_fb_get_width(void);
 uint32 graphics_fb_get_height(void);
+uint32 graphics_fb_get_pitch(void);
+uint32 graphics_fb_get_bpp(void);
+uint32 graphics_fb_get_red_pos(void);
+uint32 graphics_fb_get_green_pos(void);
+uint32 graphics_fb_get_blue_pos(void);
 void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
                                   uint8 r, uint8 gr, uint8 b, uint32 scale);
 

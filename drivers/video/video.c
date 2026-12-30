@@ -30,6 +30,15 @@ void print(const char *str) {
         return;
     }
 
+    uint32 screen_w = graphics_fb_get_width();
+    uint32 screen_h = graphics_fb_get_height();
+    if (screen_w < 6) {
+        screen_w = 6;
+    }
+    if (screen_h < 10) {
+        screen_h = 10;
+    }
+
     while (*str) {
         char ch = *str++;
         serial_write_char(ch);
@@ -41,6 +50,9 @@ void print(const char *str) {
         if (ch == '\n') {
             g_text_row += 10;
             g_text_col = 0;
+            if (g_text_row + 8 > screen_h) {
+                g_text_row = 0;
+            }
             continue;
         }
 
@@ -55,9 +67,12 @@ void print(const char *str) {
         if (ch == ' ') {
             draw_filled_rect(g_text_col, g_text_row, 6, 8, COLOR_BLACK);
             g_text_col += 6;
-            if (g_text_col > SCREEN_WIDTH - 6) {
+            if (g_text_col > screen_w - 6) {
                 g_text_col = 0;
                 g_text_row += 10;
+                if (g_text_row + 8 > screen_h) {
+                    g_text_row = 0;
+                }
             }
             continue;
         }
@@ -65,9 +80,12 @@ void print(const char *str) {
         draw_char(g_text_col, g_text_row, ch, COLOR_WHITE);
         g_text_col += 6;
 
-        if (g_text_col > SCREEN_WIDTH - 6) {
+        if (g_text_col > screen_w - 6) {
             g_text_col = 0;
             g_text_row += 10;
+            if (g_text_row + 8 > screen_h) {
+                g_text_row = 0;
+            }
         }
     }
 

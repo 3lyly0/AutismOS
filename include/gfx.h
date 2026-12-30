@@ -39,6 +39,7 @@ typedef struct gfx_surface {
     gfx_color_t* pixels;
     gfx_rect_t clip;        /* current clip rectangle, surface coordinates */
     uint32 flags;
+    uint32 alloc_pages;     /* owned PMM pages, 0 for caller storage */
     void* damage;           /* optional gfx_damage_t, added in Step 5.4 */
 } gfx_surface_t;
 
@@ -55,9 +56,11 @@ static inline int gfx_rect_empty(gfx_rect_t r) {
     return r.w == 0 || r.h == 0;
 }
 
-/* Surface lifecycle (caller owns pixel storage for now). */
+/* Surface lifecycle. */
 int gfx_surface_init(gfx_surface_t* s, uint32 width, uint32 height,
                      uint32 stride, gfx_color_t* pixels);
+int gfx_surface_alloc(gfx_surface_t* s, uint32 width, uint32 height);
+void gfx_surface_free(gfx_surface_t* s);
 void gfx_surface_reset_clip(gfx_surface_t* s);
 int gfx_surface_set_clip(gfx_surface_t* s, gfx_rect_t clip);
 void gfx_surface_intersect_clip(gfx_surface_t* s, gfx_rect_t clip);
