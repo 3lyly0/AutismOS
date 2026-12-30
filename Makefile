@@ -47,7 +47,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o \
 		$(BUILD)/usb_xhci.o \
 		$(BUILD)/widget.o $(BUILD)/theme.o \
-		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o
+		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o \
+		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o
 
 
 .PHONY: all clean probe64
@@ -104,6 +105,19 @@ $(BUILD)/user_program_asm.o : $(ASM)/user_program.asm
 # Kernel core files
 $(BUILD)/kernel.o : $(KERNEL)/core/kernel.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/kernel.c -o $(BUILD)/kernel.o
+
+# Phase 5 GUI foundation
+$(BUILD)/gfx_surface.o : $(KERNEL)/gui/gfx_surface.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_surface.c -o $(BUILD)/gfx_surface.o
+
+$(BUILD)/gfx_raster.o : $(KERNEL)/gui/gfx_raster.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_raster.c -o $(BUILD)/gfx_raster.o
+
+$(BUILD)/gfx_font.o : $(KERNEL)/gui/gfx_font.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_font.c -o $(BUILD)/gfx_font.o
+
+$(BUILD)/gfx_selftest.o : $(KERNEL)/gui/gfx_selftest.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_selftest.c -o $(BUILD)/gfx_selftest.o
 
 $(BUILD)/memory.o : $(KERNEL)/core/memory.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/memory.c -o $(BUILD)/memory.o

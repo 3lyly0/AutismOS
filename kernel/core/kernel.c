@@ -9,6 +9,7 @@
 #include "multiboot2.h"
 #include "xhci.h"
 #include "graphics.h"
+#include "gfx.h"
 #include "video.h"
 #include "keyboard.h"
 #include "sound.h"
@@ -256,6 +257,10 @@ void kmain(uint64_t magic, void* boot_info) {
 
     if (using_fb) {
         framebuffer_map_after_paging();
+    }
+
+    if (gfx_selftest() != 0) {
+        kernel_panic("GFX selftest failed");
     }
 
     vfs_init();
