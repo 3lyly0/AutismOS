@@ -272,6 +272,7 @@ void kmain(uint64_t magic, void* boot_info) {
     }
     ata_probe();
     fat_boot_init();
+    (void)vfs_boot_demo(); /* Step 3.8 demo; failure never panics boot */
 
     /* Draw the boot screen only after the framebuffer (which may live above
      * 4 GiB on real UEFI firmware) has been identity-mapped uncached. */

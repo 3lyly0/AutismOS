@@ -5,6 +5,7 @@
 #include "input_manager.h"
 #include "theme.h"
 #include "widget.h"
+#include "vfs.h"
 
 /*
  * Desktop Shell - AutismOS (Refactored)
@@ -676,7 +677,9 @@ void desktop_draw(void) {
     for (uint32 i = 0; i < g_desktop.window_count; i++) {
         desktop_draw_window(&g_desktop.windows[i]);
     }
-    
+
+    vfs_demo_draw_overlay();
+
     draw_cursor((uint32)g_desktop.mouse_x, (uint32)g_desktop.mouse_y, 1);
     graphics_present();
     

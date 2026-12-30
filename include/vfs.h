@@ -132,4 +132,14 @@ int vfs_readdir(const char *path, vfs_dirent_t *out, uint32_t *index);
 /* In-kernel self-test with a fake read-only backend.  Returns VFS_OK on pass. */
 int vfs_selftest(void);
 
+/*
+ * Step 3.8 boot-time VFS demo: lists the mounted root, verifies /hello.txt,
+ * /etc/version and /big.bin through the public VFS API, and logs results to
+ * serial.  Returns VFS_OK on pass; never panics boot on failure.
+ */
+int vfs_boot_demo(void);
+
+/* Draw the cached VFS demo status panel (called from desktop_draw()). */
+void vfs_demo_draw_overlay(void);
+
 #endif /* VFS_H */

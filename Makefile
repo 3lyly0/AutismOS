@@ -47,7 +47,7 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o \
 		$(BUILD)/usb_xhci.o \
 		$(BUILD)/widget.o $(BUILD)/theme.o \
-		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o
+		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o
 
 
 .PHONY: all clean probe64
@@ -221,6 +221,9 @@ $(BUILD)/ramdisk.o : $(KERNEL)/fs/ramdisk.c
 
 $(BUILD)/fat.o : $(KERNEL)/fs/fat.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/fs/fat.c -o $(BUILD)/fat.o
+
+$(BUILD)/vfs_demo.o : $(KERNEL)/fs/vfs_demo.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/fs/vfs_demo.c -o $(BUILD)/vfs_demo.o
 
 # Audio drivers
 $(BUILD)/sound.o : $(DRIVERS)/audio/sound.c
