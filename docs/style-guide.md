@@ -1,238 +1,151 @@
 # AutismOS — Code Style Guide
 
-This document defines the coding conventions for AutismOS. All new code should follow these rules. Existing code should be updated to match when modified.
+This document defines coding conventions for AutismOS. All new code should
+follow these rules; update existing code to match when modifying it.
 
----
+## Language and Environment
 
-## Language & Environment
-
-- **Language:** C99 (with GNU extensions where needed for inline assembly)
-- **Environment:** Freestanding (`-ffreestanding -nostdlib`)
-- **No standard library.** Do not use `#include <stdio.h>`, `<stdlib.h>`, `<string.h>`, etc. Use our custom implementations in `lib/` and `include/`.
-- **Target:** i686 (32-bit x86), little-endian
-
----
+- **Language:** C99 with GNU extensions where needed (`-std=gnu99`), plus NASM
+  assembly (`[BITS 64]`, `-f elf64`).
+- **Target:** x86-64 Long Mode, little-endian, ELF64, kernel loaded at
+  `0x100000`.
+- **Freestanding:** `-ffreestanding -fno-pie -fno-pic -fno-stack-protector
+  -fno-builtin -mcmodel=small -mno-red-zone -mgeneral-regs-only`.
+  Do not use hosted libc headers (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, etc.)
+  or floating point/SSE in kernel code. Compiler freestanding headers such as
+  `<stdint.h>`/`<stddef.h>` are included through `include/types.h`; use
+  `lib/string.c` for memory/string helpers.
+- **Warnings are errors:** builds use `-Wall -Wextra -Werror`. Keep the tree
+  warning-clean.
+- **64-bit correctness:** pointers and physical/virtual addresses use
+  `uintptr`, `uint64_t`, `phys_addr_t`, or `virt_addr_t` — never truncate them
+  into 32-bit integer types. 32-bit types are only for genuine 32-bit hardware
+  fields, registers, colors, coordinates, or protocol fields.
 
 ## File Organization
 
-### Directory structure
-```
-kernel/     → Core kernel code (runs at boot, manages hardware)
-drivers/    → Hardware device drivers (keyboard, mouse, disk, sound)
-lib/        → Utility libraries (string, memory operations)
-include/    → Header files (one per .c file)
-asm/        → Assembly files (interrupt stubs, CPU instructions)
-boot/       → Boot-related files (bootloader, GRUB config, linker script)
-docs/       → Documentation
-```
-
-### File naming
-- All lowercase, underscores for spaces: `io_ports.c`, `8259_pic.c`
-- One `.h` header per `.c` file, same base name
-- Headers go in `include/`, source goes in its appropriate directory
-
----
-
-## Naming Conventions
-
-### Functions
-```c
-// snake_case — all lowercase with underscores
-void memory_init(void);
-void ata_read_sector(uint32 lba, uint8 *buffer);
-int  create_file(const char *name);
+```text
+boot/       → Multiboot2 entry trampoline, GRUB config, linker scripts
+asm/        → 64-bit exception/IRQ/syscall stubs, GDT/IDT loaders
+kernel/     → Core kernel code
+  arch/     → GDT/TSS, IDT, ISR, PIC, I/O ports, PCI
+  core/     → kernel entry, PMM/paging, heap, VMM, scheduler/tasks/processes
+  fs/       → VFS, block-device registry, ramdisk, FAT, VFS demo
+  graphics/ → graphics server protocol scaffolding
+  input/    → central input manager
+  ipc/      → IPC and shared memory scaffolding
+  syscall/  → syscall dispatcher and user-mode scaffolding
+  ux/       → boot UX and desktop shell
+drivers/    → Hardware drivers (input, usb, video, storage, audio, network, timer)
+lib/        → Freestanding string/graphics libraries
+include/    → Public headers (one header per module, matching names)
+tools/      → Ramdisk packaging script and tracked fixture files
+docs/       → Project documentation
 ```
 
-### Variables
-```c
-// snake_case for local and global variables
-uint32 cursor_x;
-uint32 page_count;
-static int shift_pressed;
-```
+### Naming
 
-### Constants & Macros
-```c
-// UPPER_SNAKE_CASE
-#define PAGE_SIZE       4096
-#define MEMORY_SIZE     0x1000000
-#define VGA_ADDRESS     0xB8000
-#define KEYBOARD_PORT   0x60
-```
-
-### Type definitions
-```c
-// lowercase with _t suffix (or without for legacy types)
-typedef unsigned char  uint8;
-typedef unsigned short uint16;
-typedef unsigned int   uint32;
-typedef int            BOOL;   // Legacy — keep for compatibility
-```
-
-### Structs
-```c
-// PascalCase for struct names, snake_case for fields
-typedef struct {
-    char name[32];
-    uint32 size;
-    uint32 start_lba;
-} FileEntry;
-```
-
----
+- Files: lowercase with underscores (`io_ports.c`, `blockdev.c`, `vfs_demo.c`).
+- One header in `include/` per module, same base name as the `.c` file.
+- Functions, locals, globals: `snake_case` (`pmm_alloc_frame64`,
+  `vfs_boot_demo`).
+- Constants/macros: `UPPER_SNAKE_CASE` (`PAGE_SIZE`, `VFS_MAX_FDS`).
+- Types: lowercase with `_t` suffix (`uint64_t`, `vfs_node_t`, `blkdev_t`);
+  legacy typedefs in `types.h` (`uint32`, `uint8`, `BOOL`) are kept for
+  compatibility.
+- Structs/unions: `PascalCase` or `snake_case` matching the surrounding module;
+  fields are `snake_case`.
 
 ## Formatting
 
-### Indentation
-- **4 spaces** (no tabs)
+- **Indentation:** 4 spaces, no tabs.
+- **Braces:** opening brace on the same line for functions and control flow.
+- **Line length:** soft limit 100 characters, hard limit 120.
+- **Spacing:** spaces around binary operators and after keywords; no space
+  between a function name and its argument list.
+- **Comments:** use `//` or `/* ... */`; file headers briefly describe the
+  module's purpose and constraints. Keep hardware/ABI comments precise.
 
-### Braces
 ```c
-// Opening brace on the same line
-void function_name(void) {
-    if (condition) {
-        // ...
-    } else {
+void example_function(uint64_t phys, size_t len) {
+    if (len == 0) {
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
         // ...
     }
 }
 ```
 
-### Line length
-- Soft limit: **100 characters**
-- Hard limit: **120 characters**
+## Headers and Includes
 
-### Spacing
-```c
-// Space after keywords
-if (condition) { ... }
-for (int i = 0; i < n; i++) { ... }
-while (running) { ... }
+- Use include guards in every header (`#ifndef VFS_H` / `#define VFS_H`).
+- Include project headers with `#include "..."` (makefiles add `-Iinclude`);
+  order own module header/project headers first, then compiler freestanding
+  headers if needed.
+- Keep internal helpers `static`; avoid exposing implementation structures in
+  public headers unless callers need them.
+- Shared constants and error codes belong in headers (`include/errno.h`,
+  `include/kernel.h`, module headers).
 
-// No space after function names
-print("hello");
-outportb(0x60, value);
+## Inline Assembly and Assembly Files
 
-// Spaces around operators
-int result = a + b;
-if (flags & MASK) { ... }
-```
-
----
-
-## Headers
-
-### Include guards
-```c
-#ifndef KEYBOARD_H
-#define KEYBOARD_H
-
-// declarations...
-
-#endif
-```
-
-### Include order
-```c
-// 1. Our own headers first
-#include "types.h"
-#include "io_ports.h"
-
-// 2. Related module headers
-#include "video.h"
-#include "memory.h"
-
-// Never include system headers (<stdio.h>, <stdlib.h>, etc.)
-```
-
----
-
-## Comments
-
-### File headers
-```c
-/*
- * keyboard.c — PS/2 Keyboard Driver
- *
- * Handles keyboard input via IRQ 1. Translates scancodes to ASCII.
- */
-```
-
-### Function documentation
-```c
-/*
- * Allocate a single 4KB page of physical memory.
- * Returns the physical address of the page, or 0 if out of memory.
- */
-uint32 allocate_page(void);
-```
-
-### Inline comments
-```c
-outportb(0x20, 0x20);  // Send EOI to master PIC
-```
-
-### TODO markers
-```c
-// TODO: Add bounds checking for cursor position
-// FIXME: This loop should decrement, not increment
-// HACK: Busy-wait because we don't have a timer yet
-```
-
----
-
-## Inline Assembly
-
-Use GCC extended inline assembly syntax:
-
-```c
-static inline uint8 inportb(uint16 port) {
-    uint8 ret;
-    asm volatile("inb %1, %0" : "=a"(ret) : "Nd"(port));
-    return ret;
-}
-```
-
-Rules:
-- Always use `volatile` for I/O operations
-- Use constraint letters correctly (`"a"` for eax, `"Nd"` for port, etc.)
-- Add a comment explaining what the instruction does if it's not obvious
-
----
+- Use GCC extended inline assembly with `volatile` for I/O/control-register
+  operations; document clobbers and constraints.
+- Use `asm volatile("..." : ... : ...)` and explicit width suffixes (`movq`,
+  `wrmsr`, etc.) where appropriate.
+- Assembly stubs (`asm/*.asm`) use `BITS 64`, follow the 64-bit register frame
+  layout in `include/isr.h`, and align the stack to 16 bytes before calling C.
+- System V AMD64 argument order (`rdi`, `rsi`, `rdx`, ...) applies to C calls
+  from assembly.
+- Update the compile-time layout assertions in `kernel/syscall/syscall.c` when
+  the `REGISTERS` frame or syscall stubs change.
 
 ## Error Handling
 
-Since we have no exceptions or error recovery:
-1. Return error codes (0 = success, -1 = failure) for functions that can fail.
-2. Use a `panic()` function for unrecoverable errors (print message + halt).
-3. Validate inputs at function boundaries.
+- **VFS/block-device/newer APIs:** return `VFS_OK` (0) on success or a negative
+  errno (`include/errno.h`), such as `-EINVAL`, `-ENOENT`, `-EIO`, `-EROFS`,
+  `-ENOMEM`, `-ENOTSUP`, `-ENOSPC`, `-EMFILE`, `-EOVERFLOW`. Validate pointers,
+  sizes, alignment, and arithmetic overflow at API boundaries.
+- **Legacy/helper APIs:** some older helper functions return 0 on success and
+  `-1`/nonzero on failure; match the surrounding module's established contract
+  and document it.
+- **Fatal kernel errors:** use `kernel_panic("message")` for unrecoverable boot
+  or invariant failures (it prints diagnostics and halts with interrupts
+  disabled). Do not panic for recoverable conditions such as a missing ramdisk
+  module, missing ATA disk, malformed disk image, or failed VFS demo.
+- **Hardware I/O:** polling loops must be bounded or have clear timeout/error
+  paths; never introduce unbounded waits in IRQ context or boot paths.
 
-```c
-int create_file(const char *name) {
-    if (name == 0) return -1;
-    if (file_count >= MAX_FILES) return -1;
-    // ...
-    return 0;  // Success
-}
-```
+## Logging and Diagnostics
 
----
+- `debug_print()` / `debug_print_hex64()` write serial diagnostics to COM1;
+  use them for boot/driver logs. `print()` mirrors to the graphical display and
+  COM1 for user-visible status.
+- Use `print_hex64`/`debug_print_hex64` for 64-bit addresses/values instead of
+  32-bit hex printers.
+- Keep one-line markers like `VFS: PASS`, `FAT32 mount ok`, `diff` diagnostics
+  stable where tests rely on them; avoid noisy per-tick logging.
 
 ## Git Commit Messages
 
-```
-<type>: <short description>
+Use a short `type: description` subject line:
 
-Types:
-  fix:      Bug fix
-  feat:     New feature
-  clean:    Code cleanup / refactor
-  docs:     Documentation changes
-  build:    Build system changes
+```text
+fix: correct a defect
+feat: new capability
+clean: cleanup/refactor without behavior change
+docs: documentation changes
+build: build system changes
+```
 
 Examples:
-  fix: Correct keyboard scancode loop direction
-  feat: Add shell with help and clear commands
-  clean: Unify cursor variables in video.c
-  docs: Add kernel internals documentation
+
+```text
+docs: refresh README and docs for v0.64-vfs-baseline
+mm: add 64-bit Multiboot2 PMM and retire legacy bitmap
+vfs: add boot-time file demo and persistent status overlay
 ```
+
+Keep commits focused; do not commit generated artifacts, keys, ISOs, or the
+local roadmap file.
