@@ -405,8 +405,42 @@ static gfx_color_t palette_color(uint8 color) {
     return GFX_RGB(g_pal[color][0], g_pal[color][1], g_pal[color][2]);
 }
 
+static gfx_surface_t* g_target_surface = NULL;
+static sint32 g_target_origin_x = 0;
+static sint32 g_target_origin_y = 0;
+
+void graphics_set_target(gfx_surface_t* surface, sint32 origin_x, sint32 origin_y) {
+    g_target_surface = surface;
+    g_target_origin_x = origin_x;
+    g_target_origin_y = origin_y;
+    if (surface) {
+        gfx_surface_reset_clip(surface);
+    }
+}
+
+void graphics_reset_target(void) {
+    g_target_surface = NULL;
+    g_target_origin_x = 0;
+    g_target_origin_y = 0;
+}
+
+gfx_surface_t* graphics_get_target(void) {
+    return g_target_surface;
+}
+
 static gfx_surface_t* native_surface(void) {
+    if (g_target_surface) {
+        return g_target_surface;
+    }
     return gfx_display_available() ? gfx_display_backbuffer() : NULL;
+}
+
+static sint32 native_origin_x(void) {
+    return g_target_surface ? g_target_origin_x : 0;
+}
+
+static sint32 native_origin_y(void) {
+    return g_target_surface ? g_target_origin_y : 0;
 }
 
 uint8 graphics_is_initialized(void) {
@@ -414,6 +448,9 @@ uint8 graphics_is_initialized(void) {
 }
 
 void graphics_present(void) {
+    if (g_target_surface) {
+        return; /* retained layers present through the compositor */
+    }
     if (gfx_display_available()) {
         gfx_display_present_all();
         return;
@@ -442,7 +479,7 @@ void graphics_init_framebuffer(uint64 addr, uint32 pitch, uint32 width, uint32 h
     graphics_init_framebuffer_ex(addr, pitch, width, height, bpp, 16, 8, 0);
 }
 
-/* Draw text through the native backbuffer (never raw VRAM writes). */
+/* Draw text through the current target surface (never raw VRAM writes). */
 void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
                                   uint8 r, uint8 gr, uint8 b, uint32 scale) {
     gfx_surface_t* s = native_surface();
@@ -450,11 +487,8 @@ void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
         return;
     }
     gfx_color_t color = GFX_RGB(r, gr, b);
-    gfx_text(s, (sint32)x, (sint32)y, text, color, scale ? scale : 1);
-    gfx_rect_t rect = gfx_rect_make((sint32)x, (sint32)y,
-                                    gfx_text_width(text, scale ? scale : 1),
-                                    gfx_text_height(scale ? scale : 1));
-    gfx_display_present_rect(rect);
+    gfx_text(s, (sint32)x - native_origin_x(), (sint32)y - native_origin_y(),
+             text, color, scale ? scale : 1);
 }
 
 /* Native framebuffer dimensions (used for pointer bounds until Step 5.6). */
@@ -503,7 +537,8 @@ void graphics_init(void) {
 void draw_pixel(sint32 x, sint32 y, uint8 color) {
     gfx_surface_t* s = native_surface();
     if (s) {
-        gfx_pixel(s, x, y, palette_color(color));
+        gfx_pixel(s, x - native_origin_x(), y - native_origin_y(),
+                  palette_color(color));
         return;
     }
     if (x < 0 || y < 0 || x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) {
@@ -515,7 +550,9 @@ void draw_pixel(sint32 x, sint32 y, uint8 color) {
 void draw_line(sint32 x0, sint32 y0, sint32 x1, sint32 y1, uint8 color) {
     gfx_surface_t* s = native_surface();
     if (s) {
-        gfx_line(s, x0, y0, x1, y1, palette_color(color));
+        sint32 ox = native_origin_x();
+        sint32 oy = native_origin_y();
+        gfx_line(s, x0 - ox, y0 - oy, x1 - ox, y1 - oy, palette_color(color));
         return;
     }
     sint32 dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
@@ -544,7 +581,9 @@ void graphics_clear_screen(uint8 color) {
 void graphics_clear_region(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
     gfx_surface_t* s = native_surface();
     if (s) {
-        gfx_fill(s, gfx_rect_make((sint32)x, (sint32)y, w, h), palette_color(color));
+        gfx_fill(s, gfx_rect_make((sint32)x - native_origin_x(),
+                                  (sint32)y - native_origin_y(), w, h),
+                 palette_color(color));
         return;
     }
     if (x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) return;
@@ -566,7 +605,9 @@ void draw_rect(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
     if (w < 2 || h < 2) return;
     gfx_surface_t* s = native_surface();
     if (s) {
-        gfx_stroke_rect(s, gfx_rect_make((sint32)x, (sint32)y, w, h), palette_color(color));
+        gfx_stroke_rect(s, gfx_rect_make((sint32)x - native_origin_x(),
+                                         (sint32)y - native_origin_y(), w, h),
+                        palette_color(color));
         return;
     }
     for (uint32 px = x; px < x + w; px++) {
@@ -582,7 +623,8 @@ void draw_rect(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color) {
 void draw_char(uint32 x, uint32 y, char ch, uint8 color) {
     gfx_surface_t* s = native_surface();
     if (s) {
-        gfx_char(s, (sint32)x, (sint32)y, ch, palette_color(color), 1);
+        gfx_char(s, (sint32)x - native_origin_x(),
+                 (sint32)y - native_origin_y(), ch, palette_color(color), 1);
         return;
     }
     const uint8* glyph = glyph_for_char(ch);
@@ -602,8 +644,9 @@ void draw_text_scaled(uint32 x, uint32 y, const char* text, uint8 color, uint32 
     if (s) {
         gfx_color_t c = palette_color(color);
         sint32 cx = (sint32)x;
+        sint32 oy = native_origin_y();
         while (*text) {
-            gfx_char(s, cx, (sint32)y, *text++, c, scale);
+            gfx_char(s, cx - native_origin_x(), (sint32)y - oy, *text++, c, scale);
             cx += (sint32)(6u * scale);
         }
         return;

@@ -17,4 +17,8 @@ void ux_set_silent_mode(uint8 enabled);
 uint8 ux_is_silent(void);
 void ux_handle_hotkey(char key);
 
+/* Global pause toggle (Alt+Q).  IRQ-safe: state only, no drawing. */
+uint8 ux_is_paused(void);
+uint32 ux_pause_generation(void);
+
 #endif

@@ -32,6 +32,16 @@ typedef struct gfx_rect {
     uint32 h;
 } gfx_rect_t;
 
+#define GFX_DAMAGE_MAX_RECTS 32
+
+typedef struct gfx_damage {
+    gfx_rect_t bounds;      /* coordinate space bounds for rects */
+    gfx_rect_t rects[GFX_DAMAGE_MAX_RECTS];
+    uint32 count;
+    uint8 full;             /* full bounds must be treated dirty */
+    uint8 reserved[3];
+} gfx_damage_t;
+
 typedef struct gfx_surface {
     uint32 width;
     uint32 height;
@@ -40,7 +50,7 @@ typedef struct gfx_surface {
     gfx_rect_t clip;        /* current clip rectangle, surface coordinates */
     uint32 flags;
     uint32 alloc_pages;     /* owned PMM pages, 0 for caller storage */
-    void* damage;           /* optional gfx_damage_t, added in Step 5.4 */
+    gfx_damage_t* damage;   /* optional attached damage tracker */
 } gfx_surface_t;
 
 static inline gfx_rect_t gfx_rect_make(sint32 x, sint32 y, uint32 w, uint32 h) {
@@ -64,6 +74,16 @@ void gfx_surface_free(gfx_surface_t* s);
 void gfx_surface_reset_clip(gfx_surface_t* s);
 int gfx_surface_set_clip(gfx_surface_t* s, gfx_rect_t clip);
 void gfx_surface_intersect_clip(gfx_surface_t* s, gfx_rect_t clip);
+
+/* Damage tracking: fixed-capacity clipped/merged rectangle list. */
+void gfx_damage_init(gfx_damage_t* d, gfx_rect_t bounds);
+void gfx_damage_clear(gfx_damage_t* d);
+int gfx_damage_empty(const gfx_damage_t* d);
+void gfx_damage_mark_full(gfx_damage_t* d);
+void gfx_damage_add(gfx_damage_t* d, gfx_rect_t r);
+void gfx_surface_attach_damage(gfx_surface_t* s, gfx_damage_t* d);
+void gfx_surface_mark_dirty(gfx_surface_t* s, gfx_rect_t r);
+void gfx_surface_mark_all_dirty(gfx_surface_t* s);
 
 /* Raster primitives (all clipped to the surface clip rectangle). */
 void gfx_surface_clear(gfx_surface_t* s, gfx_color_t color);

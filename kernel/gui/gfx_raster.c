@@ -49,11 +49,18 @@ static int rect_clip(const gfx_surface_t* s, gfx_rect_t* r, sint64* x0,
     return 1;
 }
 
-void gfx_fill(gfx_surface_t* s, gfx_rect_t r, gfx_color_t color) {
-    sint64 x0, y0, x1, y1;
-    if (!rect_clip(s, &r, &x0, &y0, &x1, &y1)) {
+static void mark_clipped(gfx_surface_t* s, sint64 x0, sint64 y0,
+                         sint64 x1, sint64 y1) {
+    if (!s || !s->damage || x1 <= x0 || y1 <= y0) {
         return;
     }
+    gfx_surface_mark_dirty(s, gfx_rect_make((sint32)x0, (sint32)y0,
+                                            (uint32)(x1 - x0),
+                                            (uint32)(y1 - y0)));
+}
+
+static void fill_clipped_raw(gfx_surface_t* s, sint64 x0, sint64 y0,
+                             sint64 x1, sint64 y1, gfx_color_t color) {
     color |= 0xFF000000u;
     for (sint64 y = y0; y < y1; y++) {
         gfx_color_t* row = s->pixels + (uint64)y * s->stride;
@@ -61,6 +68,23 @@ void gfx_fill(gfx_surface_t* s, gfx_rect_t r, gfx_color_t color) {
             row[x] = color;
         }
     }
+}
+
+static void fill_no_mark(gfx_surface_t* s, gfx_rect_t r, gfx_color_t color) {
+    sint64 x0, y0, x1, y1;
+    if (!rect_clip(s, &r, &x0, &y0, &x1, &y1)) {
+        return;
+    }
+    fill_clipped_raw(s, x0, y0, x1, y1, color);
+}
+
+void gfx_fill(gfx_surface_t* s, gfx_rect_t r, gfx_color_t color) {
+    sint64 x0, y0, x1, y1;
+    if (!rect_clip(s, &r, &x0, &y0, &x1, &y1)) {
+        return;
+    }
+    mark_clipped(s, x0, y0, x1, y1);
+    fill_clipped_raw(s, x0, y0, x1, y1, color);
 }
 
 void gfx_blend_fill(gfx_surface_t* s, gfx_rect_t r, gfx_color_t color) {
@@ -76,6 +100,7 @@ void gfx_blend_fill(gfx_surface_t* s, gfx_rect_t r, gfx_color_t color) {
     if (!rect_clip(s, &r, &x0, &y0, &x1, &y1)) {
         return;
     }
+    mark_clipped(s, x0, y0, x1, y1);
     for (sint64 y = y0; y < y1; y++) {
         gfx_color_t* row = s->pixels + (uint64)y * s->stride;
         for (sint64 x = x0; x < x1; x++) {
@@ -120,10 +145,35 @@ void gfx_pixel(gfx_surface_t* s, sint32 x, sint32 y, gfx_color_t color) {
     gfx_fill(s, gfx_rect_make(x, y, 1, 1), color);
 }
 
+static void pixel_no_mark(gfx_surface_t* s, sint32 x, sint32 y,
+                          gfx_color_t color) {
+    if (!s || !s->pixels) {
+        return;
+    }
+    sint64 cx1 = (sint64)s->clip.x + s->clip.w;
+    sint64 cy1 = (sint64)s->clip.y + s->clip.h;
+    if ((sint64)x < s->clip.x || (sint64)y < s->clip.y ||
+        (sint64)x >= cx1 || (sint64)y >= cy1) {
+        return;
+    }
+    s->pixels[(uint64)y * s->stride + (uint64)x] = color | 0xFF000000u;
+}
+
 void gfx_line(gfx_surface_t* s, sint32 x0, sint32 y0, sint32 x1, sint32 y1,
                    gfx_color_t color) {
-    if (!s) {
+    if (!s || !s->pixels) {
         return;
+    }
+    sint32 minx = x0 < x1 ? x0 : x1;
+    sint32 maxx = x0 > x1 ? x0 : x1;
+    sint32 miny = y0 < y1 ? y0 : y1;
+    sint32 maxy = y0 > y1 ? y0 : y1;
+    gfx_rect_t bounds = gfx_rect_make(minx, miny,
+                                      (uint32)((sint64)maxx - minx + 1),
+                                      (uint32)((sint64)maxy - miny + 1));
+    sint64 bx0, by0, bx1, by1;
+    if (rect_clip(s, &bounds, &bx0, &by0, &bx1, &by1)) {
+        mark_clipped(s, bx0, by0, bx1, by1);
     }
     sint64 dx = x1 >= x0 ? (sint64)x1 - x0 : (sint64)x0 - x1;
     sint64 dy = y1 >= y0 ? (sint64)y1 - y0 : (sint64)y0 - y1;
@@ -131,7 +181,7 @@ void gfx_line(gfx_surface_t* s, sint32 x0, sint32 y0, sint32 x1, sint32 y1,
     sint32 sy = y0 < y1 ? 1 : -1;
     sint64 err = dx - dy;
     for (;;) {
-        gfx_pixel(s, x0, y0, color);
+        pixel_no_mark(s, x0, y0, color);
         if (x0 == x1 && y0 == y1) {
             break;
         }
@@ -193,6 +243,7 @@ void gfx_blit(gfx_surface_t* s, sint32 dx, sint32 dy,
     if (!rect_clip(s, &dst, &x0, &y0, &x1, &y1)) {
         return;
     }
+    mark_clipped(s, x0, y0, x1, y1);
     sint64 off_x = x0 - dx;
     sint64 off_y = y0 - dy;
 
@@ -219,32 +270,47 @@ void gfx_blit(gfx_surface_t* s, sint32 dx, sint32 dy,
     }
 }
 
-void gfx_char(gfx_surface_t* s, sint32 x, sint32 y, char ch,
-                   gfx_color_t color, uint32 scale) {
-    if (!s || scale == 0) {
-        return;
-    }
+static void char_no_mark(gfx_surface_t* s, sint32 x, sint32 y, char ch,
+                         gfx_color_t color, uint32 scale) {
     const uint8* glyph = gfx_font_glyph(ch);
     for (uint32 col = 0; col < 5; col++) {
         uint8 bits = glyph[col];
         for (uint32 row = 0; row < 7; row++) {
             if (bits & (1u << row)) {
-                gfx_fill(s, gfx_rect_make(x + (sint32)(col * scale),
-                                               y + (sint32)(row * scale),
-                                               scale, scale), color);
+                fill_no_mark(s, gfx_rect_make(x + (sint32)(col * scale),
+                                              y + (sint32)(row * scale),
+                                              scale, scale), color);
             }
         }
     }
 }
 
-void gfx_text(gfx_surface_t* s, sint32 x, sint32 y, const char* text,
+void gfx_char(gfx_surface_t* s, sint32 x, sint32 y, char ch,
                    gfx_color_t color, uint32 scale) {
-    if (!s || !text || scale == 0) {
+    if (!s || !s->pixels || scale == 0) {
         return;
     }
+    gfx_surface_mark_dirty(s, gfx_rect_make(x, y, 5u * scale, 7u * scale));
+    char_no_mark(s, x, y, ch, color, scale);
+}
+
+void gfx_text(gfx_surface_t* s, sint32 x, sint32 y, const char* text,
+                   gfx_color_t color, uint32 scale) {
+    if (!s || !s->pixels || !text || scale == 0) {
+        return;
+    }
+    uint32 len = 0;
+    while (text[len]) {
+        len++;
+    }
+    if (len == 0) {
+        return;
+    }
+    gfx_surface_mark_dirty(s, gfx_rect_make(x, y, len * 8u * scale,
+                                            8u * scale));
     sint32 cx = x;
     while (*text) {
-        gfx_char(s, cx, y, *text++, color, scale);
+        char_no_mark(s, cx, y, *text++, color, scale);
         cx += (sint32)(8 * scale);
     }
 }

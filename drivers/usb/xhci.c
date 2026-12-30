@@ -1803,31 +1803,30 @@ static void status_text_copy(char* dst, const char* src, uint32 cap) {
     dst[i] = '\0';
 }
 
-/* on-screen status overlay, drawn directly over the desktop (top-left) */
+/* Status text is rebuilt here, mirrored to serial on change, and rendered by
+ * the desktop as a retained overlay in the main loop. */
+static char g_usb_status_text[4096];
+static char g_usb_status_prev[4096];
+static uint32 g_usb_status_version;
+
 void usb_draw_status(void) {
-    static char status_buf[4096];
-    static char prev_buf[4096];
-
-    build_status_text(status_buf, sizeof(status_buf));
-    if (!status_text_eq(status_buf, prev_buf)) {
-        status_text_copy(prev_buf, status_buf, sizeof(prev_buf));
-        debug_print(status_buf);        /* mirror status changes to serial */
-        desktop_set_dirty();
-        return;                         /* desktop_draw will clear stale text */
-    }
-
-    uint32 line = 0;
-    const char* p = status_buf;
-    while (*p && line < 32) {
-        char tmp[160];
-        uint32 n = 0;
-        while (*p && *p != '\n') {
-            if (n + 1 < sizeof(tmp)) tmp[n++] = *p;
-            p++;
+    build_status_text(g_usb_status_text, sizeof(g_usb_status_text));
+    if (!status_text_eq(g_usb_status_text, g_usb_status_prev)) {
+        status_text_copy(g_usb_status_prev, g_usb_status_text,
+                         sizeof(g_usb_status_prev));
+        debug_print(g_usb_status_text);    /* mirror status changes to serial */
+        g_usb_status_version++;
+        if (g_usb_status_version == 0) {
+            g_usb_status_version = 1;
         }
-        tmp[n] = '\0';
-        if (*p == '\n') p++;
-        graphics_draw_text_fb_direct(8, 8 + line * 18, tmp, 0x40, 0xFF, 0xE0, 2);
-        line++;
+        desktop_set_dirty();
     }
+}
+
+const char* usb_get_status_text(void) {
+    return g_usb_status_text;
+}
+
+uint32 usb_get_status_version(void) {
+    return g_usb_status_version;
 }

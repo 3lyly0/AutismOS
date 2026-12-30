@@ -2,6 +2,7 @@
 #define GRAPHICS_H
 
 #include "types.h"
+#include "gfx.h"
 
 // Color definitions mapped to the standard VGA 256-color palette.
 #define COLOR_BLACK         0x00
@@ -63,5 +64,12 @@ void draw_progress_bar(uint32 x, uint32 y, uint32 w, uint32 percent, uint8 color
 // Screen operations
 void graphics_clear_screen(uint8 color);
 void graphics_clear_region(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color);
+
+// Retained-layer drawing target: legacy draw_* calls use screen coordinates
+// translated by (origin_x, origin_y) into the given tracked surface.  Passing
+// NULL restores the native display backbuffer.
+void graphics_set_target(gfx_surface_t* surface, sint32 origin_x, sint32 origin_y);
+void graphics_reset_target(void);
+gfx_surface_t* graphics_get_target(void);
 
 #endif

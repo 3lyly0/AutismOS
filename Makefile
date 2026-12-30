@@ -49,7 +49,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/widget.o $(BUILD)/theme.o \
 		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o \
 		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o \
-		$(BUILD)/gfx_alloc.o $(BUILD)/gfx_display.o $(BUILD)/gfx_scene.o
+		$(BUILD)/gfx_alloc.o $(BUILD)/gfx_display.o $(BUILD)/gfx_scene.o \
+		$(BUILD)/gfx_compositor.o $(BUILD)/gfx_frame.o
 
 
 .PHONY: all clean probe64
@@ -128,6 +129,12 @@ $(BUILD)/gfx_display.o : $(KERNEL)/gui/gfx_display.c
 
 $(BUILD)/gfx_scene.o : $(KERNEL)/gui/gfx_scene.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_scene.c -o $(BUILD)/gfx_scene.o
+
+$(BUILD)/gfx_compositor.o : $(KERNEL)/gui/gfx_compositor.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_compositor.c -o $(BUILD)/gfx_compositor.o
+
+$(BUILD)/gfx_frame.o : $(KERNEL)/gui/gfx_frame.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_frame.c -o $(BUILD)/gfx_frame.o
 
 $(BUILD)/memory.o : $(KERNEL)/core/memory.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/memory.c -o $(BUILD)/memory.o

@@ -1,14 +1,19 @@
 #include "ux.h"
 #include "graphics.h"
 #include "boot_animation.h"
+#include "desktop.h"
 #include "string.h"
 
 static ux_state_t g_ux_state;
+static uint8 g_ux_paused;
+static uint32 g_ux_pause_generation;
 
 void ux_init(void) {
     memset(&g_ux_state, 0, sizeof(ux_state_t));
     g_ux_state.boot_complete = 0;
     g_ux_state.silent_mode = 0;
+    g_ux_paused = 0;
+    g_ux_pause_generation = 0;
     // Skip legacy VGA setup when the framebuffer backend is already active (UEFI path)
     if (!graphics_is_initialized()) {
         graphics_init();
@@ -37,10 +42,23 @@ void ux_handle_hotkey(char key) {
         return;
     }
 
-    // Keep Alt+Q as a global shell action placeholder until a power menu exists.
+    // Alt+Q toggles the global pause overlay.  This may run in keyboard IRQ
+    // context, so only state is updated; the desktop overlays it in the main
+    // loop through retained scene nodes.
     if (key == 'q' || key == 'Q') {
-        graphics_clear_screen(COLOR_BLACK);
-        draw_text_scaled(54, 86, "Desktop paused", COLOR_YELLOW, 2);
-        graphics_present();
+        g_ux_paused = g_ux_paused ? 0u : 1u;
+        g_ux_pause_generation++;
+        if (g_ux_pause_generation == 0) {
+            g_ux_pause_generation = 1;
+        }
+        desktop_set_dirty();
     }
+}
+
+uint8 ux_is_paused(void) {
+    return g_ux_paused;
+}
+
+uint32 ux_pause_generation(void) {
+    return g_ux_pause_generation;
 }

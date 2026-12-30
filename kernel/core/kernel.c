@@ -12,6 +12,8 @@
 #include "gfx.h"
 #include "gfx_alloc.h"
 #include "gfx_display.h"
+#include "gfx_scene.h"
+#include "gfx_compositor.h"
 #include "video.h"
 #include "keyboard.h"
 #include "sound.h"
@@ -35,6 +37,7 @@
 #include "ata.h"
 
 volatile uint64 g_timer_ticks = 0;
+static gfx_scene_t g_gui_scene;
 
 #ifndef PAGE_SIZE
 #define PAGE_SIZE 4096
@@ -270,6 +273,13 @@ void kmain(uint64_t magic, void* boot_info) {
         kernel_panic("GFX selftest failed");
     }
 
+    /* Retained scene root for the boot splash and desktop shell, plus the
+     * timer-paced dirty-rectangle frame loop. */
+    gfx_scene_init(&g_gui_scene);
+    if (gfx_compositor_init(&g_gui_scene) == 0) {
+        gfx_frame_init();
+    }
+
     vfs_init();
     if (vfs_selftest() != VFS_OK) {
         kernel_panic("VFS selftest failed");
@@ -326,16 +336,23 @@ void kmain(uint64_t magic, void* boot_info) {
     desktop_init();
     desktop_activate();
 
+    /* Damage/dirty-rect compositor selftest (offscreen; logs PASS before
+     * desktop frames begin). */
+    if (gfx_compositor_available() && gfx_compositor_selftest() != 0) {
+        kernel_panic("GUI damage selftest failed");
+    }
+
     asm volatile("sti");
     beep();
     ux_finish_boot();
 
-    // Run desktop in main loop
-    // Input is handled via input_manager listeners, just need to draw
+    // Run desktop in main loop; input is handled via input_manager listeners.
+    // Frames are paced by gui_pump() and presented only when damage is due.
     for (;;) {
-        desktop_draw();
         usb_poll();
         usb_draw_status();
+        desktop_draw();
         asm volatile("hlt");
+        gui_pump();
     }
 }
