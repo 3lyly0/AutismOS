@@ -8,7 +8,7 @@ typedef enum {
     TASK_READY,
     TASK_RUNNING,
     TASK_BLOCKED,
-    TASK_WAITING    // Waiting for IPC message (Step 5)
+    TASK_WAITING    // Waiting for IPC message
 } task_state_t;
 
 // Minimum viable task structure (64-bit context)

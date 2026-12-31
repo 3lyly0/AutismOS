@@ -1,4 +1,4 @@
-# Step 5.9 verification: File Manager without FAT (ramdisk only).
+# File Manager verification without FAT (ramdisk only).
 wait [app] registered=1
 wait [fm] selftest PASS
 wait WM: selftest PASS

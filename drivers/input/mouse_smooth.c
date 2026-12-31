@@ -15,7 +15,7 @@ static struct {
 } g_smooth_config;
 
 void mouse_smooth_init(void) {
-    /* Phase 5.6: smoothing and acceleration are optional and off by default;
+    /* Smoothing and acceleration are optional and off by default;
      * level 5 preserves the native 1.0x relative sensitivity. */
     g_smooth_config.enabled = 0;
     g_smooth_config.sensitivity = 5;

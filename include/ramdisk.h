@@ -2,7 +2,7 @@
 #define RAMDISK_H
 
 /*
- * AutismOS read-only ramdisk backend (Step 3.3).
+ * AutismOS read-only ramdisk backend.
  *
  * A boot-media module (Multiboot2 cmdline name "initrd" or "bootfs") is
  * interpreted as a validated USTAR tar archive.  The parser builds an

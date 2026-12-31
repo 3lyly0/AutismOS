@@ -1,4 +1,4 @@
-# Step 5.6 verification: normalized PS/2 keyboard/mouse input stream.
+# Normalized PS/2 keyboard/mouse input stream verification.
 wait INPUT: selftest PASS
 wait GUI: widget selftest PASS
 sleep 300

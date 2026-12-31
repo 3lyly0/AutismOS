@@ -2,7 +2,7 @@
 #define AUTISMOS_ATA_H
 
 /*
- * AutismOS legacy ATA PIO block driver (Step 3.6).
+ * AutismOS legacy ATA PIO block driver.
  *
  * Probes both legacy IDE channels (primary 0x1F0/0x3F6 and secondary
  * 0x170/0x376), master and slave, using bounded polling and IDENTIFY DEVICE.

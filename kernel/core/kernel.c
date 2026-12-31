@@ -253,7 +253,7 @@ void kmain(uint64_t magic, void* boot_info) {
         kernel_panic("Invalid multiboot magic");
     }
 
-    /* Step 1.8 gated PMM verification (compile with -DPMM_SELFTEST). */
+    /* Gated PMM verification (compile with -DPMM_SELFTEST). */
     pmm_dump();
 #ifdef PMM_SELFTEST
     if (pmm_selftest() != 0) {
@@ -298,7 +298,7 @@ void kmain(uint64_t magic, void* boot_info) {
     }
     ata_probe();
     fat_boot_init();
-    (void)vfs_boot_demo(); /* Step 3.8 demo; failure never panics boot */
+    (void)vfs_boot_demo(); /* boot VFS demo; failure never panics boot */
 
     /* Draw the boot screen only after the framebuffer (which may live above
      * 4 GiB on real UEFI firmware) has been identity-mapped uncached. */

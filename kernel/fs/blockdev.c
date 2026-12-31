@@ -3,7 +3,7 @@
 #include "video.h"
 
 /*
- * AutismOS block-device registry core (Step 3.2).
+ * AutismOS block-device registry core.
  *
  * The registry stores pointers to caller-owned, static-lifetime blkdev_t
  * descriptors (bounded by BLK_MAX_DEVICES).  blk_read() validates arguments

@@ -6,7 +6,7 @@
 #include "wm.h"
 
 /*
- * Phase 5.9 in-kernel application contract and registry.
+ * In-kernel application contract and registry.
  *
  * An app exposes a stable id/name/icon hint plus init/launch callbacks and the
  * window client callbacks (draw, event, resize, destroy).  launch() creates a

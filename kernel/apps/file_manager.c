@@ -7,7 +7,7 @@
 #include "gfx_display.h"
 
 /*
- * Phase 5.9 read-only File Manager.
+ * Read-only File Manager.
  *
  * Static storage only: no heap allocation per directory entry or preview.
  * Directory listings are bounded to FM_MAX_ENTRIES entries and previews to

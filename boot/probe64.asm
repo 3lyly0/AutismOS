@@ -1,4 +1,4 @@
-; AutismOS 64-bit long-mode boot probe (Step 1.2)
+; AutismOS 64-bit long-mode boot probe
 ; Multiboot2 (i386 protected-mode entry) -> GDT64 + identity 4 GiB (2 MiB pages)
 ; -> CR4.PAE / EFER.LME / CR0.PG|WP -> far jump to 64-bit -> COM1 "LONG_MODE_OK"
 

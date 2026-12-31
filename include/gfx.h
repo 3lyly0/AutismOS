@@ -4,7 +4,7 @@
 #include "types.h"
 
 /*
- * Phase 5 graphics foundation.
+ * Graphics foundation.
  *
  * All CPU-side pixels are 32bpp 0xAARRGGBB.  Framebuffer packing is a backend
  * concern; rendering never writes VRAM directly.

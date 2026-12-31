@@ -37,7 +37,7 @@ process_t* process_create(void (*entry_point)(void), uint32 is_user_mode) {
     memset(new_process, 0, sizeof(process_t));
     new_process->pid = next_pid++;
     
-    // Initialize message queue for IPC (Step 5)
+    // Initialize message queue for IPC
     message_queue_init(&new_process->inbox);
     
     // Create page directory for this process
@@ -95,7 +95,7 @@ void process_switch(process_t* next) {
     }
 }
 
-// Find a process by PID (Step 5 - needed for IPC)
+// Find a process by PID
 process_t* process_find_by_pid(uint32 pid) {
     if (!process_list_head) {
         return NULL;

@@ -1,4 +1,4 @@
-# Step 5.8 verification: retained-surface window manager on the compositor.
+# Retained-surface window manager verification on the compositor.
 wait WM: selftest PASS
 wait GUI: widget selftest PASS
 sleep 500

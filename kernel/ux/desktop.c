@@ -18,7 +18,7 @@
 /*
  * Desktop Shell - AutismOS
  *
- * Phase 5.5: the shell is rendered entirely on the native 32bpp retained
+ * The shell is rendered entirely on the native 32bpp retained
  * surfaces with the gfx theme/layout metrics and widget/event toolkit.  Input
  * callbacks only record pending input and state flags; the main loop drains
  * input, updates widget state, redraws retained surfaces and lets the

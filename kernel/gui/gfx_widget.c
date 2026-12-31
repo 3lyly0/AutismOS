@@ -3,7 +3,7 @@
 #include "video.h"
 
 /*
- * Phase 5 retained widget/event toolkit.
+ * Retained widget/event toolkit.
  *
  * All state is caller-owned; no heap allocation occurs here.  Drawing uses the
  * gfx surface raster API only, suppresses per-primitive damage while inside a

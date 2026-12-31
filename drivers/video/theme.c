@@ -6,7 +6,7 @@
 /*
  * Legacy 8-bit theme API shim.
  *
- * The single live theme state is the Phase 5 gfx_theme table.  The old
+ * The single live theme state is the gfx_theme table.  The old
  * theme_t views and 8-bit color accessors are derived from gfx_theme_at() so
  * there is never a second theme state.  New UI code uses gfx_theme_* directly.
  */

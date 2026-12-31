@@ -3,7 +3,7 @@
 #include "video.h"
 
 /*
- * AutismOS Virtual File System core (Step 3.1).
+ * AutismOS Virtual File System core.
  *
  * Single-address-space, synchronous, read-only milestone:
  *  - Normalized absolute paths (".", ".." clamped at root, "//" collapsed).

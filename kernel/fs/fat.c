@@ -4,7 +4,7 @@
 #include "video.h"
 
 /*
- * AutismOS read-only FAT12/FAT16/FAT32 backend (Step 3.5).
+ * AutismOS read-only FAT12/FAT16/FAT32 backend.
  *
  *  - Consumes a blkdev_t exclusively through blk_read(); supports FAT logical
  *    sector sizes 512/1024/2048/4096 even when the block device sector size

@@ -7,7 +7,7 @@
 #include "app.h"
 
 /*
- * Phase 5.9 read-only File Manager backed by the real VFS.
+ * Read-only File Manager backed by the real VFS.
  *
  * Browses "/" (ramdisk) and "/mnt/fat" when mounted, enumerates at most 256
  * directory entries with visible truncation status, and previews at most

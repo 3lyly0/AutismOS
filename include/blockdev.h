@@ -2,7 +2,7 @@
 #define AUTISMOS_BLOCKDEV_H
 
 /*
- * AutismOS block-device abstraction — read-only registry (Step 3.2).
+ * AutismOS block-device abstraction — read-only registry.
  *
  * Single-address-space, synchronous, polling-only block layer.  It is a
  * registry plus a bounds/overflow-checked sector-read dispatcher; it never

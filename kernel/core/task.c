@@ -60,7 +60,7 @@ uint64 task_scheduler_tick(uint64 current_rsp) {
     }
 
     // Check if we need to switch processes (address spaces)
-    // NOTE: For Step 4, we're keeping all processes in the same address space
+    // NOTE: All processes currently share the same address space
     // but the infrastructure is ready for per-process page directories
     if (next_task->process != NULL && current_task->process != NULL &&
         next_task->process != current_task->process) {

@@ -5,7 +5,7 @@
 #include "video.h"
 
 /*
- * AutismOS read-only ramdisk backend (Step 3.3).
+ * AutismOS read-only ramdisk backend.
  *
  * Archive format: USTAR tar (GNU tar --format=ustar).
  *  - 512-byte headers with "ustar\0" magic + "00" version.

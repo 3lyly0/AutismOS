@@ -17,7 +17,7 @@ void* allocate_user_memory(size_t size);
 
 /* Switch to user mode and execute code at given address.
  *
- * Compile-only ring-3 scaffolding for Phase 1: not called from kmain.  Runtime
+ * Compile-only ring-3 scaffolding: not called from kmain.  Runtime
  * ring-3 entry is deferred until per-process address spaces / loader and
  * a valid TSS rsp0 kernel stack are wired up.  Caller must pass entry/stack
  * addresses inside [USER_SPACE_START, USER_SPACE_END). */

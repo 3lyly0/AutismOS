@@ -4,7 +4,7 @@
 /*
  * Legacy widget API compile shim.
  *
- * Phase 5.5 moved live UI drawing to gfx_widget.c.  The old widget_* entry
+ * Live UI drawing lives in gfx_widget.c.  The old widget_* entry
  * points are kept only so legacy callers still compile; they update plain
  * state and never draw, allocate, or touch the framebuffer.
  */

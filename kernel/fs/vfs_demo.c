@@ -6,7 +6,7 @@
 #include "video.h"
 
 /*
- * AutismOS boot-time VFS demo (Step 3.8).
+ * AutismOS boot-time VFS demo.
  *
  * Lists the initrd root and verifies the tracked fixture files through the
  * public VFS API:

@@ -7,7 +7,7 @@
 #include "gfx_widget.h"
 
 /*
- * Phase 5.8 retained-surface window manager.
+ * Retained-surface window manager.
  *
  * Each window owns a client surface sized to its client area and a transparent
  * chrome surface sized to the full outer rectangle.  Window nodes live in the

@@ -7,7 +7,7 @@
 #include "keyboard.h"
 
 /*
- * Phase 5.8 window manager implementation.
+ * Window manager implementation.
  *
  * Window slots are stable; g_wm.order stores the active slots from back to
  * front.  Every active window owns two retained surfaces (client + transparent

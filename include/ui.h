@@ -3,7 +3,7 @@
 
 #include "types.h"
 
-// UI Components for Step 9
+// UI components
 
 // Maximum textbox buffer size
 #define TEXTBOX_MAX_LEN 256

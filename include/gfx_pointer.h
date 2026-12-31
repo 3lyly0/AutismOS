@@ -5,7 +5,7 @@
 #include "input_events.h"
 
 /*
- * Phase 5 software cursor sprite and single pointer state machine.
+ * Software cursor sprite and single pointer state machine.
  *
  * The cursor is a compositor overlay: it is never a scene node and never
  * persists in retained surfaces.  The pointer state machine consumes

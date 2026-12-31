@@ -1,4 +1,4 @@
-# Step 5.5 verification: runtime F2 theme cycling through all built-in themes.
+# Runtime F2 theme cycling through all built-in themes.
 wait GUI: widget selftest PASS
 sleep 300
 shot theme-dark.ppm

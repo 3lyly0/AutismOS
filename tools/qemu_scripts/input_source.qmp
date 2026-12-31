@@ -1,4 +1,4 @@
-# Step 5.6 verification: normalized xHCI keyboard/mouse input stream.
+# Normalized xHCI keyboard/mouse input stream verification.
 wait INPUT: selftest PASS
 wait USB: keyboard READY
 wait USB: mouse READY

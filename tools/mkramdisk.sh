@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic USTAR ramdisk fixture builder for AutismOS (Step 3.4).
+# Deterministic USTAR ramdisk fixture builder for AutismOS.
 # Produces build/initrd.tar from the tracked fixture files under tools/ramdisk.
 set -euo pipefail
 

@@ -4,7 +4,7 @@
 /*
  * Legacy textbox/focus UI compile shim.
  *
- * All rendering in Phase 5 goes through gfx_widget.c; these functions keep
+ * All rendering goes through gfx_widget.c; these functions keep
  * focus/textbox state only and never draw or touch the framebuffer.
  */
 
@@ -105,5 +105,5 @@ void ui_update_caret_blink(void) {
 }
 
 void ui_render_caret(void) {
-    /* Inert: Phase 5 focus/caret drawing lives in the widget toolkit. */
+    /* Inert: focus/caret drawing lives in the widget toolkit. */
 }

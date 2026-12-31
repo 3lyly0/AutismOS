@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side QEMU/QMP driver for Phase 5 GUI verification.
+"""Host-side QEMU/QMP driver for GUI verification.
 
 Standard library only.  Launches QEMU in the repository root, talks QMP over a
 Unix socket, waits on serial-log markers, captures native PPM screendumps, and

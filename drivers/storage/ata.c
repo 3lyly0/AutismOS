@@ -5,7 +5,7 @@
 #include "video.h"
 
 /*
- * AutismOS legacy ATA PIO disk driver (Step 3.6).
+ * AutismOS legacy ATA PIO disk driver.
  *
  *  - Primary and secondary IDE channels, master and slave.
  *  - IDENTIFY DEVICE (0xEC) detects presence, model string, LBA28 capacity

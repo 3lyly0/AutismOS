@@ -133,7 +133,7 @@ int vfs_readdir(const char *path, vfs_dirent_t *out, uint32_t *index);
 int vfs_selftest(void);
 
 /*
- * Step 3.8 boot-time VFS demo: lists the mounted root, verifies /hello.txt,
+ * Boot-time VFS demo: lists the mounted root, verifies /hello.txt,
  * /etc/version and /big.bin through the public VFS API, and logs results to
  * serial.  Returns VFS_OK on pass; never panics boot on failure.
  */

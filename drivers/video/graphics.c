@@ -491,7 +491,7 @@ void graphics_draw_text_fb_direct(uint32 x, uint32 y, const char* text,
              text, color, scale ? scale : 1);
 }
 
-/* Native framebuffer dimensions (used for pointer bounds until Step 5.6). */
+/* Native framebuffer dimensions (used for pointer bounds). */
 uint32 graphics_fb_get_width(void)  { return g_fb_active ? g_fb_width  : SCREEN_WIDTH; }
 uint32 graphics_fb_get_height(void) { return g_fb_active ? g_fb_height : SCREEN_HEIGHT; }
 uint32 graphics_fb_get_pitch(void)  { return g_fb_active ? g_fb_pitch : 0; }

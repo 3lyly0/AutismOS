@@ -5,7 +5,7 @@
 #include "gfx_theme.h"
 
 /*
- * Phase 5 retained widget/event toolkit.
+ * Retained widget/event toolkit.
  *
  * Widgets form a caller-owned tree (no heap allocation), draw only through
  * gfx_surface raster primitives, and never access the framebuffer or input

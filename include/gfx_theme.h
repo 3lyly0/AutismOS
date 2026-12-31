@@ -4,7 +4,7 @@
 #include "gfx.h"
 
 /*
- * Phase 5 theme and layout metrics.
+ * Theme and layout metrics.
  *
  * A single live theme palette/metrics table drives every widget and desktop
  * shell surface.  All colors are 32bpp 0xAARRGGBB and all metrics are integer

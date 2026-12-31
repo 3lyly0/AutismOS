@@ -1,4 +1,4 @@
-# Step 5.9 verification: File Manager on real VFS mounts (ramdisk + FAT32).
+# File Manager verification on real VFS mounts (ramdisk + FAT32).
 wait [app] registered=1
 wait [fm] selftest PASS
 wait WM: selftest PASS
