@@ -472,6 +472,7 @@ static void wm_log_alloc_fail(uint32 id, uint32 width, uint32 height) {
     debug_print(" h=");
     wm_print_u32(height);
     debug_print("\n");
+    gfx_alloc_log("alloc-failed");
     wm_set_status_internal("Resize failed");
 }
 
@@ -1025,6 +1026,7 @@ wm_window_t* wm_create_window(const char* title, uint32 x, uint32 y,
     debug_print("\n");
     (void)wm_focus_internal(win, 1u);
     wm_notify_change();
+    gfx_alloc_log("create");
     return win;
 }
 
@@ -1082,6 +1084,7 @@ int wm_close_window(uint32 id) {
     wm_log_prefix("close id=");
     wm_print_u32(id);
     debug_print("\n");
+    gfx_alloc_log("close");
 
     if (was_focused) {
         for (sint32 i = (sint32)g_wm.order_count - 1; i >= 0; i--) {
@@ -1278,6 +1281,7 @@ int wm_resize_window(wm_window_t* w, uint32 width, uint32 height) {
     debug_print(" h=");
     wm_print_u32(w->height);
     debug_print("\n");
+    gfx_alloc_log("resize");
     return 0;
 }
 
@@ -1310,6 +1314,7 @@ int wm_toggle_maximize(wm_window_t* w) {
         wm_print_u32(w->height);
         debug_print("\n");
         wm_notify_change();
+        gfx_alloc_log("restore");
         return 0;
     }
     uint32 save_x = w->x;
@@ -1349,6 +1354,7 @@ int wm_toggle_maximize(wm_window_t* w) {
     wm_print_u32(w->height);
     debug_print("\n");
     wm_notify_change();
+    gfx_alloc_log("maximize");
     return 0;
 }
 

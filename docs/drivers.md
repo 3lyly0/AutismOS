@@ -22,6 +22,11 @@ and target the current x86-64 Long Mode baseline (`v0.64-vfs-baseline`).
 - If an xHCI controller is active, the USB driver deliberately disables the
   PS/2 keyboard/mouse ports and injects USB HID events into the same shared
   keyboard/mouse pipelines.
+- QEMU's emulated i8042 queue holds only 16 bytes, and the mouse driver reads
+  packets from IRQ12. Host-side QMP scripts therefore split large relative
+  pointer moves into short chunks (typically 120–127 counts) with small sleeps
+  before clicks and drags; a single multi-hundred-count move can otherwise be
+  dropped before the guest drains the queue.
 
 ## 2. Central Input Manager
 
@@ -31,12 +36,22 @@ and target the current x86-64 Long Mode baseline (`v0.64-vfs-baseline`).
 The input manager is the shared hub between drivers and the desktop:
 
 - A bounded ring queue (`INPUT_QUEUE_SIZE=64`) of key/mouse events; when full,
-  the oldest event is overwritten so IRQ handlers never block.
+  the oldest event is overwritten so IRQ handlers never block. Producers only
+  enqueue; the main-loop `input_pump()` dispatches listeners, so no UI or
+  window-manager code runs in IRQ context.
 - Up to 8 named listener callbacks with priority ordering. The desktop
   registers listeners for keyboard and mouse events.
-- Unified mouse position/buttons, screen clamping/visibility/confining,
-  modifier state, and sensitivity/acceleration/smoothing settings.
+- Unified mouse position/buttons in native panel pixels (1280x800 by default)
+  with corner clamping, visibility/confining, modifier state, and
+  sensitivity/acceleration/smoothing settings.
 - Timer IRQ calls `input_tick()` to update event timestamps.
+- `kernel/gui/gfx_pointer.c` layers the desktop pointer state machine on top of
+  the input stream (hover, press/capture, drag after a 4 px threshold, release,
+  click, double-click within 400 ms, wheel, cancellation). `gfx_cursor.c`
+  builds the 12x19 ARGB arrow (2x integer scale on large displays) that the
+  compositor overlays as a hardware-independent software cursor.
+- `input_source.qmp` and `input_source_ps2.qmp` verify that PS/2 and xHCI events
+  share this path without duplicate delivery.
 
 Legacy compatibility helpers in `drivers/input/input.c` remain for older IPC
 event paths; new code should use `input_manager.h`.
@@ -77,27 +92,56 @@ a 120 s QEMU soak pass; physical B450 USB hotplug sweeps remain manual/deferred.
 
 ## 4. Graphics, Framebuffer, and UI
 
-**Files:** `drivers/video/graphics.c`, `drivers/video/video.c`,
-`drivers/video/ui.c`, `drivers/video/boot_animation.c`,
-`drivers/video/theme.c`, `drivers/video/widget.c`, `include/graphics.h`,
-`include/video.h`
+**Driver files:** `drivers/video/graphics.c`, `drivers/video/video.c`,
+`drivers/video/boot_animation.c`, `include/graphics.h`, `include/video.h`.
 
-- **Drawing model:** all UI drawing targets a 320x200 8-bit software backbuffer
-  with a fixed 256-color palette, bitmap font, and primitives (pixels, lines,
-  rects, text, shadows, progress bars, cursor).
-- **VGA mode 13h fallback:** used when no suitable Multiboot2 framebuffer is
-  available (BIOS text/boot environment).
-- **Linear framebuffer:** Multiboot2/UEFI GOP linear framebuffer at 24 or
-  32 bpp. The framebuffer physical base and size are kept as `uint64`; pixel
-  rows use 64-bit offsets. The kernel requests a preferred 1280x800x32 mode
-  via the MB2 framebuffer tag, maps the full `pitch * native_height` range
-  uncached (`PCD|PWT`) after paging is enabled, and scales the 320x200
-  backbuffer to the native mode. Mapping is capped at 2560x1440.
+**GUI files:** `kernel/gui/gfx_display.c`, `gfx_alloc.c`, `gfx_surface.c`,
+`gfx_raster.c`, `gfx_font.c`, `gfx_scene.c`, `gfx_compositor.c`, `gfx_frame.c`,
+`gfx_theme.c`, `gfx_widget.c`, `gfx_event.c`, `gfx_pointer.c`, `gfx_cursor.c`,
+`gfx_stats.c`, `gfx_selftest.c`, `wm.c`, with headers in `include/gfx*.h` and
+`include/wm.h`. The desktop shell is `kernel/ux/desktop.c` (`include/desktop.h`).
+
+- **Native drawing model:** CPU-side pixels are 32bpp `0xAARRGGBB` retained
+  surfaces (`gfx_surface_t`), allocated page-contiguously through the GUI
+  allocator and clipped/damage-tracked by `gfx_surface.c`. UI code never draws
+  directly into VRAM; the old 320x200 8-bit GUI backbuffer, scaling maps,
+  duplicate `ui.c`/`widget.c`/`theme.c` helpers, and 8bpp `gfx_server.c` /
+  `libgfx.c` scaffolds are removed.
+- **Display backend:** `kernel/gui/gfx_display.c` requires a 32bpp linear
+  framebuffer from Multiboot2/UEFI GOP. The framebuffer physical base is a full
+  64-bit address; pixel rows use 64-bit offsets. The kernel requests a preferred
+  1280x800x32 mode (5120-byte pitch, 4,096,000-byte / 1,000-page shadow
+  backbuffer), maps the full `pitch * native_height` range uncached (`PCD|PWT`)
+  after paging, records RGB channel positions, and caps mapping at 2560x1440.
+  If no usable 32bpp framebuffer exists or the backbuffer exceeds the GUI
+  budget, boot logs a clear `[gfx] ...; GUI disabled` line and continues
+  without panic.
+- **GUI allocator:** `gfx_alloc.c` allocates contiguous PMM frames with a
+  budget of `clamp(total_RAM / 8, 2 MiB, 64 MiB)` (`GFX: alloc budget=...`).
+  Lifecycle events log one parseable line:
+  `[gfx] alloc op=<tag> current=<bytes> pages=<n> peak=<bytes> allocs=<n> fails=<n>`.
+- **Scene, compositor, and frame pacing:** `gfx_scene.c` maintains a bounded
+  z-ordered retained scene; `gfx_compositor.c` merges/clips dirty rectangles,
+  composites only damaged regions into the shadow backbuffer, overlays the
+  software cursor last, and presents the same rectangles to the framebuffer.
+  Idle frames with no damage perform no present. `gfx_frame.c` paces presents at
+  60 Hz from the 1 kHz PIT (16/17 ms intervals), coalescing missed deadlines,
+  and logs `[gui] frame=<n> fps=<n> avg_ms=<n> max_ms=<n> rects=<n> px=<n> full=<n>`.
+- **Toolkit, themes, WM, and apps:** `gfx_widget.c` provides retained panels,
+  labels, buttons, lists/scrollbars, text/hex previews, tabs, and window
+  controls; `gfx_theme.c` provides `default-dark`, `default-light`, and
+  `high-contrast` themes (`F2` cycles). `wm.c` owns retained window chrome and
+  client surfaces for up to 16 windows with focus/z-order, titlebar drag, grip
+  resize, maximize/restore, and close. Applications register through
+  `kernel/apps/app_registry.c`; File Manager and System/Debug Viewer live in
+  `kernel/apps/`.
+- **Legacy VGA fallback:** `drivers/video/graphics.c` retains the VGA Mode 13h
+  palette and 8-bit drawing primitives, and `boot_animation.c` retains direct
+  legacy boot frames, only for environments without a usable linear
+  framebuffer. Normal BIOS and UEFI boots render the desktop through the native
+  32bpp display/compositor path.
 - **Text/log output:** `print()` draws to the graphical text path and mirrors to
   COM1; `debug_print()`/`debug_print_hex64()` are serial-only.
-- **UI helpers:** `theme.c`, `widget.c`, `ui.c`, and `boot_animation.c` provide
-  palette/theming, basic widgets, and the animated boot screen. The desktop
-  window manager API lives in `include/desktop.h` / `kernel/ux/desktop.c`.
 
 ## 5. ATA PIO Storage Driver
 
@@ -160,6 +204,7 @@ are kept as `uint32`; active kernel/DMA addresses use 64-bit types.
   ELF and cannot be loaded with stock GRUB 2.14 `shim_lock` / OVMF strict-NX
   Secure Boot. The signing chain is built and verifiable (`sbverify OK`), but
   booting the kernel with Secure Boot ON is not supported yet.
-- **Manual/deferred hardware checks:** physical B450 xHCI hotplug/port sweep,
-  PS/2 recovery, 10+ minute stability, 5x warm/cold reboot, and 30-minute
-  real-hardware soak remain manual/deferred.
+- **Soak coverage:** a 5-minute mixed GUI soak is automated under QEMU on
+  BIOS/FAT32 and OVMF UEFI/FAT32 (`tools/qemu_scripts/soak_5m.qmp`). Physical
+  B450 xHCI hotplug/port sweep, PS/2 recovery, 30-minute soaks, 5x warm/cold
+  reboot, and real-hardware soak remain manual/deferred.

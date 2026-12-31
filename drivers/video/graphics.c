@@ -33,11 +33,8 @@ static uint32 g_fb_green_pos = 8;
 static uint32 g_fb_blue_pos = 0;
 static uint8 g_fb_active = 0;
 
-/* Exact default VGA Mode 13h palette (256 entries, 8-bit).
- * Dumped from the VGA BIOS DAC itself (int 10h AX=1017h after the mode set),
- * so UI colors match the classic mode-13h look on every backend. */
-/* Exact default VGA Mode 13h palette (256 entries, 8-bit).
- * Dumped from the emulated VGA BIOS DAC (int 10h AX=1017h after mode set) */
+/* Default VGA Mode 13h palette (256 entries, 8-bit), captured from the VGA
+ * BIOS DAC after the mode set and used by the legacy fallback primitives. */
 static const uint8 g_vga_palette[256][3] = {
     /* 0-15: EGA base colors */
     {0x00,0x00,0x00},
@@ -702,12 +699,4 @@ void draw_progress_bar(uint32 x, uint32 y, uint32 w, uint32 percent, uint8 color
     draw_rect(x, y, w, 10, COLOR_WHITE);
     draw_filled_rect(x + 1, y + 1, w - 2, 8, COLOR_DARK_GRAY);
     draw_filled_rect(x + 1, y + 1, ((w - 2) * percent) / 100, 8, color);
-}
-
-void draw_cursor(uint32 x, uint32 y, uint8 visible) {
-    /* Compatibility no-op: the software cursor is a compositor overlay and
-     * must never be drawn into retained surfaces or the backbuffer here. */
-    (void)x;
-    (void)y;
-    (void)visible;
 }

@@ -28,18 +28,19 @@ follow these rules; update existing code to match when modifying it.
 boot/       → Multiboot2 entry trampoline, GRUB config, linker scripts
 asm/        → 64-bit exception/IRQ/syscall stubs, GDT/IDT loaders
 kernel/     → Core kernel code
+  apps/     → in-kernel File Manager, System/Debug Viewer, app registry
   arch/     → GDT/TSS, IDT, ISR, PIC, I/O ports, PCI
   core/     → kernel entry, PMM/paging, heap, VMM, scheduler/tasks/processes
   fs/       → VFS, block-device registry, ramdisk, FAT, VFS demo
-  graphics/ → graphics server protocol scaffolding
+  gui/      → 32bpp surfaces, allocator, compositor, widgets, WM, cursor
   input/    → central input manager
   ipc/      → IPC and shared memory scaffolding
   syscall/  → syscall dispatcher and user-mode scaffolding
   ux/       → boot UX and desktop shell
 drivers/    → Hardware drivers (input, usb, video, storage, audio, network, timer)
-lib/        → Freestanding string/graphics libraries
+lib/        → Freestanding string helpers
 include/    → Public headers (one header per module, matching names)
-tools/      → Ramdisk packaging script and tracked fixture files
+tools/      → Ramdisk/FAT fixture helpers, QMP harness and scripts, fixtures
 docs/       → Project documentation
 ```
 

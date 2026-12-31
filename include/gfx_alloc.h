@@ -21,5 +21,6 @@ int gfx_alloc_init(void);
 void* gfx_alloc_pages(uint64 bytes);
 void gfx_free_pages(void* ptr, uint64 bytes);
 void gfx_alloc_get_stats(gfx_alloc_stats_t* out);
+void gfx_alloc_log(const char* op);
 
 #endif /* GFX_ALLOC_H */

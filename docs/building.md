@@ -3,7 +3,9 @@
 AutismOS targets **x86-64 Long Mode** and builds a freestanding ELF64 kernel
 with the host's native GCC (`-m64`), NASM in ELF64 mode, and GNU ld. No
 cross-compiler is required. Boot uses Multiboot2 only (BIOS and UEFI through
-GRUB). The current baseline is `v0.64-vfs-baseline`.
+GRUB). The tree builds on the `v0.64-vfs-baseline` tag and includes the native
+32bpp desktop GUI, window manager, File Manager, System/Debug Viewer, and the
+QMP regression harness.
 
 ## Prerequisites
 
@@ -21,7 +23,9 @@ sudo apt install -y \
   grub-common \
   mtools \
   tar \
-  qemu-system-x86
+  python3 \
+  qemu-system-x86 \
+  ovmf
 ```
 
 For the dual-boot ISO script (`tools_build_dualboot_iso.sh`), also install:
@@ -50,11 +54,12 @@ MokManager filenames used by different Ubuntu releases.
 | `grub-mkrescue` | Build bootable BIOS/UEFI ISO images |
 | `grub-mkimage` | Build BIOS/UEFI GRUB core images in the dual-boot script |
 | `xorriso` | ISO backend for GRUB |
-| `mtools` (`mformat`, `mmd`, `mcopy`) | FAT ESP image creation for UEFI |
+| `mtools` (`mformat`, `mmd`, `mcopy`) | FAT ESP and GUI FAT12/16/32 fixture image creation |
+| `python3` | QMP GUI test harness and fixture payload generation |
 | `openssl`, `sbsign`, `sbverify` | MOK key generation, GRUB signing, verification |
 | `shim-signed` | Microsoft-signed shim and MokManager binaries |
 | `qemu-system-x86_64` | Testing in QEMU (`qemu-system-x86`) |
-| `ovmf` (optional) | UEFI testing firmware |
+| `ovmf` | UEFI testing firmware (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd` or `OVMF.fd`) |
 
 ### Windows (WSL)
 
@@ -210,22 +215,28 @@ The serial log should show `USB: keyboard READY`, `USB: mouse READY`, and
 
 ### QEMU: FAT fixture disk (legacy IDE PIO)
 
-```bash
-# Example 64 MiB FAT32 image with the fixture files
-dd if=/dev/zero of=build/fat32.img bs=1M count=64
-mformat -i build/fat32.img -F ::
-mmd -i build/fat32.img ::/etc
-mmd -i build/fat32.img ::/nested
-mmd -i build/fat32.img ::/empty
-mcopy -i build/fat32.img tools/ramdisk/hello.txt ::/etc/hello.txt
-mcopy -i build/fat32.img tools/ramdisk/big.bin ::/big.bin
+Generate deterministic FAT12, FAT16, and FAT32 fixture images with the helper
+script (requires `mtools`, `python3`, and `truncate`):
 
+```bash
+bash tools/make_gui_fixtures.sh
+# -> build/fat12.img (1440K), build/fat16.img (32M), build/fat32.img (64M)
+```
+
+Each image contains the same GUI fixtures: root entries `etc/`, `nested/`,
+`empty/`, and `big.bin` (5000-byte pattern); `/etc/hello.txt` (24 bytes);
+`/nested/file.txt`; `/nested/long.txt` (5000 bytes, preview truncates at 4096);
+and `/nested/large/` with 300 entries (File Manager caps listings at 256).
+
+```bash
 qemu-system-x86_64 -m 1024 -hda build/fat32.img -cdrom autismos.iso \
   -boot d -serial stdio
 ```
 
 The kernel mounts the disk read-only at `/mnt/fat` and logs `ATA: ata0m ...`,
-`FAT32 mount ok`, the root listing, read checks, and error-path checks.
+`FAT32 mount ok`, the root listing, read checks (`FAT: /etc/hello.txt size=24
+read=PASS`, `FAT: /big.bin size=5000 pattern=PASS`), and error-path checks
+(`missing -> -ENOENT`, `open dir -> -EISDIR`, `write open -> -EROFS`).
 
 ### Sparse 6 GiB test (>4 GiB memory)
 
@@ -262,17 +273,155 @@ afterward. Logs should show `PMM: highest_addr` above 4 GiB, `total=free+used`,
 > you can recover. Manual B450 re-tests with the tagged ISO and physical
 > hotplug/soak checks are deferred (see caveats below).
 
+## GUI Verification with QMP
+
+`tools/qmp_gui.py` is a standard-library Python harness that launches QEMU
+headless (`-display none -qmp unix:... -serial file:...`), waits on serial-log
+markers, sends mouse/keyboard events through QMP, captures native PPM
+screendumps, checks pixel/region assertions, tracks GUI allocation stats, and
+fails on fatal serial markers or allocation failures. Run it from the repo root
+after `make clean && make` and `bash tools/make_gui_fixtures.sh`.
+
+```bash
+python3 tools/qmp_gui.py run --boot <bios|xhci|fat|uefi> \
+  --name <run-name> --script tools/qemu_scripts/<script>.qmp [--timeout 30]
+```
+
+Useful options and environment variables:
+
+| Option / variable | Meaning |
+|-------------------|---------|
+| `--boot bios` | QEMU `pc` with the BIOS ISO and a 1280x800x32 linear framebuffer |
+| `--boot xhci` | BIOS boot plus `qemu-xhci`, USB keyboard, and USB mouse |
+| `--boot fat` | BIOS boot with the `FAT_IMAGE` disk attached as `-hda` |
+| `--boot uefi` | OVMF UEFI boot (auto-detects 4M pflash or single-file OVMF); optional `FAT_IMAGE` is also attached |
+| `--memory N` | QEMU RAM in MiB (default `1024`; matrix uses `256` and `16`) |
+| `--timeout S` | Wait timeout for script `wait`/`marker` operations (default `30`; use `600` for the soak) |
+| `--shot PATH` / `--marker TEXT` | Extra final screendump / marker check |
+| `FAT_IMAGE=build/fatXX.img` | FAT fixture disk attached to `fat` or `uefi` boots |
+| `--no-clean-check` | Skip fatal-marker/allocation-failure scan (debugging only) |
+
+Each run writes `build/gui-tests/<name>/serial.log`, `final.ppm`, and any
+screenshots requested by the script. A passing run prints
+`[qmp] PASS <name> serial=...`; failures print the script line, missing marker,
+failed assertion, or serial fatal marker.
+
+### Regression matrix
+
+Run these after `make clean && make` (warning-free `-Werror` build) and after
+generating fixtures with `bash tools/make_gui_fixtures.sh`:
+
+```bash
+# Core desktop GUI matrix: BIOS, xHCI USB input, and OVMF UEFI.
+python3 tools/qmp_gui.py run --boot bios  --name final-smoke-bios --script tools/qemu_scripts/final_smoke.qmp
+python3 tools/qmp_gui.py run --boot xhci  --name final-smoke-xhci --script tools/qemu_scripts/final_smoke.qmp
+python3 tools/qmp_gui.py run --boot uefi  --name final-smoke-uefi --script tools/qemu_scripts/final_smoke.qmp
+
+# File Manager on each real FAT backend.
+FAT_IMAGE=build/fat12.img python3 tools/qmp_gui.py run --boot fat --name final-fm-fat12 --script tools/qemu_scripts/final_file_manager.qmp
+FAT_IMAGE=build/fat16.img python3 tools/qmp_gui.py run --boot fat --name final-fm-fat16 --script tools/qemu_scripts/final_file_manager.qmp
+FAT_IMAGE=build/fat32.img python3 tools/qmp_gui.py run --boot fat --name final-fm-fat32 --script tools/qemu_scripts/final_file_manager.qmp
+
+# Low-memory (-m 256) GUI run and graceful budget refusal (-m 16).
+python3 tools/qmp_gui.py run --boot bios --memory 256 --name lowmem --script tools/qemu_scripts/low_memory.qmp
+python3 tools/qmp_gui.py run --boot bios --memory 16  --name budget-refusal --script tools/qemu_scripts/budget_refusal.qmp
+
+# 5-minute soak (BIOS/FAT and OVMF UEFI/FAT).
+FAT_IMAGE=build/fat32.img python3 tools/qmp_gui.py run --boot fat  --name soak-bios --script tools/qemu_scripts/soak_5m.qmp --timeout 600
+FAT_IMAGE=build/fat32.img python3 tools/qmp_gui.py run --boot uefi --name soak-uefi --script tools/qemu_scripts/soak_5m.qmp --timeout 600
+```
+
+What the matrix verifies:
+
+- `final_smoke.qmp`: retained-surface desktop, File Manager + System/Debug
+  Viewer launch, all viewer tabs, refresh and theme-cycle controls, theme
+  cycle, window drag/resize/maximize/restore, close lifecycle, allocation
+  return to boot baseline, idle zero-present check, and frame stats.
+- `final_file_manager.qmp`: ramdisk `/` and `/mnt/fat` navigation, text/hex
+  preview, 4096-byte truncation, 5000-byte/long preview handling, 300-entry
+  directory capped at 256, repeated previews over 40+ opens (fd reuse),
+  close/reopen cleanup.
+- `low_memory.qmp`: GUI operation and allocator return-to-baseline under
+  `-m 256` (budget `33538048` bytes).
+- `budget_refusal.qmp`: with `-m 16`, budget is clamped to 2 MiB and the
+  4,096,000-byte backbuffer is refused cleanly:
+  `[gfx] backbuffer allocation failed width=1280 height=800 bytes=4096000 budget=2097152; GUI disabled`,
+  followed by `[gfx] alloc op=backbuffer-failed ... fails=1` and continuing
+  `VFS: PASS` / `WM: selftest PASS` without panic.
+- `soak_5m.qmp`: 5+ minute mixed workload (cursor trail checks, 34 File
+  Manager FAT navigation/preview cycles, 16 viewer tab-bar cycles, 3 full F2
+  theme cycles, repeated refreshes, 30 resize round-trips, 20 titlebar drag
+  round-trips, 8 fast drag pairs), allocation baseline checks around the loops,
+  final close baseline check, idle zero-present check, and aggregate operation
+  count assertions (each viewer tab visited at least 15 times).
+
+Older focused scripts are also available: `wm_smoke.qmp`, `multiwindow.qmp`,
+`file_manager.qmp`, `file_manager_nofat.qmp`, `theme_cycle.qmp`,
+`cursor_smoke.qmp`, `input_source.qmp`, and `input_source_ps2.qmp`.
+
+### QMP script language
+
+Scripts are line-oriented (comments start with `#`; `repeat N` / `endrepeat`
+blocks nest):
+
+- Waits: `wait <serial text>`, `sleep <ms>`, `expect <text>`,
+  `expect-count <n> <text>`, `expect-at-least <n> <text>`,
+  `expect-clean`.
+- Compositor/allocation checks: `count-mark [tag] <text>`,
+  `count-same [tag] <text>`, `alloc-mark <tag>`, `alloc-equal <tag>`,
+  `alloc-fails-zero`, `allow-warning <text>`.
+- Input: `move <dx> <dy>`, `move-steps <dx> <dy> <steps>`,
+  `click <left|right|middle>`, `doubleclick <...>`, `drag <button> <dx> <dy>
+  <steps> <delay>`, `key <qcode>`, `wheel <±n>`.
+- Screenshots/assertions: `shot <file.ppm>`,
+  `assert-pixel <file> <x> <y> <rrggbb> [tol]`,
+  `assert-nonuniform <file> <x> <y> <w> <h>`,
+  `assert-region-equal|assert-region-differs <a.ppm> <b.ppm> <x> <y> <w> <h> [tol]`.
+
+The harness checks for fatal markers such as `KERNEL PANIC`, `PAGE FAULT`,
+heap corruption, `selftest FAIL`, `VFS: FAIL`, FAT check failures, and nonzero
+GUI allocation failures (`alloc-equal` compares the latest `[gfx] alloc` line
+against a saved mark). Use `allow-warning backbuffer allocation failed` only in
+the budget-refusal test.
+
+### Screenshot workflow
+
+Scripts write native 1280x800 P6 PPM images into the run directory (for example
+`build/gui-tests/final-smoke-bios/final-both.ppm`). View them with any image
+viewer or convert them on the host, for example:
+
+```bash
+python3 -c "from PIL import Image; Image.open('build/gui-tests/final-smoke-bios/final-both.ppm').save('/tmp/final-both.png')"
+```
+
+or with ImageMagick `convert build/gui-tests/.../final-both.ppm final-both.png`.
+Interactive QEMU runs can also capture the live framebuffer via the monitor
+`screendump build/screen.ppm`.
+
 ## Debugging
 
 ### Serial output and selftests
 
 - `debug_print()` / `debug_print_hex64()` write COM1 only.
 - `print()` writes both the graphical text output and COM1.
-- Boot selftests print `VFS: selftest PASS`, `BLK: selftest PASS`, and
+- Boot selftests print `VFS: selftest PASS`, `BLK: selftest PASS`,
   `ramdisk: parser selftest PASS` / `ramdisk: VFS stat/open/read/readdir PASS`
-  (when a ramdisk module is present). A VFS demo failure does not panic.
+  (when a ramdisk module is present), `GFX: selftest PASS`, `GFX: scene selftest
+  PASS`, `GFX: backend selftest PASS`, `INPUT: selftest PASS`, `[fm] selftest
+  PASS`, `SYSMON: selftest PASS`, `WM: selftest PASS`, `GUI: damage selftest
+  PASS`, `GUI: widget selftest PASS`, and `POINTER: selftest PASS`. A VFS demo
+  failure does not panic; a missing/unsupported framebuffer or over-budget
+  backbuffer logs `GUI disabled` and continues.
+- GUI serial lines to expect on a normal boot include
+  `GFX: alloc budget=<bytes>`, `[gfx] display 1280x800 pitch=5120 bpp=32
+  framebuffer=yes budget=<bytes> backbuffer=<addr> bytes=0x3e8000`,
+  `[app] registered=2`, `[gfx] alloc op=baseline current=<bytes> pages=<n>
+  peak=<bytes> allocs=<n> fails=0`, `[gui] theme=default-dark`, and periodic
+  `[gui] frame=<n> fps=<n> avg_ms=<n> max_ms=<n> ...` lines.
 - FAT errors such as `FAT: mount failed` or `read=-EIO (chain error)` are
-  expected negative-path diagnostics, not kernel faults.
+  expected negative-path diagnostics, not kernel faults. On BIOS ATA/FAT boots
+  a single `WARNING: Unhandled interrupt 0x0000002E` (IRQ14) is harmless and
+  expected.
 
 ### QEMU monitor
 
@@ -306,11 +455,19 @@ gdb autismos.bin
   is polled and bounded and IRQ14 has no handler, so this is harmless and never
   a storm; non-ATA/UEFI/soak logs are clean. Optional cleanup: mask IRQ14 or
   register a no-op handler.
+- **PS/2 input queue in QMP scripts:** QEMU's emulated i8042 queue is only 16
+  bytes, so a single large relative mouse move can be lost before the guest
+  services IRQ12. QMP scripts split long moves into `move` chunks of about
+  120–127 counts with short `sleep`s, and place short sleeps before clicks and
+  drags so hover/press events land on the intended widget. This is a test
+  harness/timing constraint, not a desktop input defect.
+- **Soak scope:** the 5-minute mixed GUI soak (`soak_5m.qmp`) is verified on
+  BIOS/FAT and OVMF UEFI/FAT under QEMU; 30-minute QEMU/real-hardware soaks and
+  physical 5x warm/cold reboot and hotplug cycles remain manual/deferred.
 - **Deferred/manual:** re-testing the `v0.64-vfs-baseline` ISO on the B450
-  (UEFI and Legacy/CSM), 30-minute QEMU and real-hardware soaks, physical 5x
-  warm/cold reboot and hotplug cycles. Real-hardware AHCI/USB-MSC FAT access,
-  ISO9660/ATAPI, FAT writes, ring-3 process runtime, and networking
-  initialization are future work.
+  (UEFI and Legacy/CSM) and physical hotplug cycles. Real-hardware AHCI/USB-MSC
+  FAT access, ISO9660/ATAPI, FAT writes, ring-3 process runtime, a userspace
+  graphics service/protocol, and networking initialization are future work.
 
 ## Troubleshooting
 
@@ -324,3 +481,6 @@ gdb autismos.bin
 | QEMU exits immediately | Ensure `autismos.iso` exists and the `-cdrom` path is correct |
 | 6 GiB QEMU test fails to allocate memory | Use the sparse `memory-backend-file,prealloc=off` setup above |
 | A single `Unhandled interrupt 0x0000002E` appears on BIOS ATA boot | Expected harmless IRQ14 warning; verify it appears only once and boot/read checks pass |
+| QMP run times out waiting for a marker in the soak | Pass `--timeout 600`; the default wait timeout is 30 s |
+| QMP pointer drags/clicks land on the wrong place | Split long moves into chunks ≤127 counts with sleeps before drag/click (see PS/2 queue caveat) |
+| UEFI QMP run reports `OVMF firmware not found` | Install `ovmf` (`OVMF_CODE_4M.fd`/`OVMF_VARS_4M.fd` or `OVMF.fd`) |

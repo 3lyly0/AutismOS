@@ -108,7 +108,4 @@ void desktop_draw_window(window_t* w);
 /* Update mouse position */
 void desktop_update_mouse(int dx, int dy, uint8 buttons);
 
-/* Compatibility no-op: cursor is a compositor overlay, never drawn from IRQ. */
-void desktop_draw_mouse_direct(void);
-
 #endif

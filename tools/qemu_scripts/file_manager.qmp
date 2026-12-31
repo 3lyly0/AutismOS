@@ -1,5 +1,5 @@
 # File Manager verification on real VFS mounts (ramdisk + FAT32).
-wait [app] registered=1
+wait [app] registered=2
 wait [fm] selftest PASS
 wait WM: selftest PASS
 wait GUI: widget selftest PASS
@@ -12,12 +12,12 @@ move -84 0
 sleep 200
 click left
 sleep 400
-move 74 -48
-sleep 100
-move 0 -48
+move 74 -118
 sleep 200
 click left
 sleep 800
+move 0 22
+sleep 80
 expect [app] launch id=file-manager window=1
 expect [fm] root / entries=5
 expect-count 0 [fm] root /mnt/fat unavailable
@@ -39,7 +39,7 @@ move 0 -22
 sleep 150
 click left
 sleep 600
-expect [fm] preview /etc/version bytes=19 mode=text truncated=0
+expect [fm] preview /etc/version bytes=18 mode=text truncated=0
 shot fm-preview-text.ppm
 assert-nonuniform fm-preview-text.ppm 700 150 300 300
 
@@ -56,7 +56,7 @@ move 0 -44
 sleep 150
 click left
 sleep 600
-expect [fm] preview /nested/file.txt bytes=16 mode=text truncated=0
+expect [fm] preview /nested/file.txt bytes=15 mode=text truncated=0
 shot fm-preview-nested.ppm
 
 # Back to /, preview hello.txt (row 4) and big.bin (row 3, hex/truncated).

@@ -1,0 +1,187 @@
+# Final File Manager verification on ramdisk + FAT12/16/32 fixture mounts.
+wait [gfx] alloc op=baseline
+wait [app] registered=2
+wait [fm] selftest PASS
+wait WM: selftest PASS
+wait GUI: damage selftest PASS
+wait GUI: widget selftest PASS
+wait POINTER: selftest PASS
+expect FAT: /etc/hello.txt size=24 read=PASS
+expect FAT: /big.bin size=5000 pattern=PASS
+expect FAT: missing -> -ENOENT PASS
+expect FAT: open dir -> -EISDIR PASS
+expect FAT: write open -> -EROFS PASS
+sleep 400
+alloc-fails-zero
+alloc-mark baseline
+
+# Launch File Manager from the start menu (first app row).
+move -508 385
+sleep 120
+move -84 0
+sleep 200
+click left
+sleep 400
+move 74 -118
+sleep 200
+click left
+sleep 800
+move 0 22
+sleep 80
+wait [app] launch id=file-manager window=1
+expect [fm] root / entries=5
+shot ffm-root.ppm
+assert-nonuniform ffm-root.ppm 64 40 1024 640
+
+# Switch to the FAT root from the sidebar.
+move 28 -534
+sleep 200
+click left
+sleep 600
+wait [fm] navigate /mnt/fat entries=4
+shot ffm-fat-root.ppm
+assert-nonuniform ffm-fat-root.ppm 64 40 1024 640
+
+# Open /mnt/fat/etc (row 1) and preview hello.txt in text mode.
+move 115 -20
+sleep 80
+move 100 0
+sleep 150
+doubleclick left
+sleep 600
+wait [fm] navigate /mnt/fat/etc entries=1
+move 0 -22
+sleep 150
+click left
+sleep 600
+expect [fm] preview /mnt/fat/etc/hello.txt bytes=24 mode=text truncated=0
+shot ffm-fat-text.ppm
+assert-nonuniform ffm-fat-text.ppm 700 150 300 300
+
+# Repeated previews exercise the VFS fd table (> VFS_MAX_FDS opens).
+sleep 450
+repeat 40
+click left
+sleep 450
+endrepeat
+expect-count 41 [fm] preview /mnt/fat/etc/hello.txt bytes=24 mode=text truncated=0
+expect-count 0 [fm] error
+
+# Return to /mnt/fat, preview big.bin in hex, then toggle text mode.
+move -115 42
+sleep 100
+move -100 0
+sleep 200
+click left
+sleep 600
+wait [fm] navigate /mnt/fat entries=4
+move 115 24
+sleep 80
+move 100 0
+sleep 150
+click left
+sleep 600
+expect [fm] preview /mnt/fat/big.bin bytes=4096 mode=hex truncated=1
+shot ffm-fat-hex.ppm
+assert-nonuniform ffm-fat-hex.ppm 700 150 300 300
+move 300 -96
+sleep 80
+move 300 0
+sleep 80
+move 68 0
+sleep 200
+click left
+sleep 600
+expect [fm] preview /mnt/fat/big.bin bytes=4096 mode=text truncated=1
+shot ffm-fat-big-text.ppm
+assert-region-differs ffm-fat-hex.ppm ffm-fat-big-text.ppm 700 150 300 300
+
+# Navigate /mnt/fat/nested: large text preview truncation and >256 listing cap.
+repeat 7
+move -125 10
+sleep 50
+endrepeat
+move -8 2
+sleep 200
+click left
+sleep 600
+wait [fm] navigate /mnt/fat entries=4
+move 115 2
+sleep 80
+move 100 0
+sleep 150
+doubleclick left
+sleep 600
+wait [fm] navigate /mnt/fat/nested entries=3
+click left
+sleep 600
+expect [fm] preview /mnt/fat/nested/long.txt bytes=4096 mode=text truncated=1
+shot ffm-fat-long.ppm
+assert-nonuniform ffm-fat-long.ppm 700 150 300 300
+move 0 -44
+sleep 150
+doubleclick left
+sleep 600
+wait [fm] navigate /mnt/fat/nested/large entries=256
+wait [fm] listing truncated path=/mnt/fat/nested/large limit=256
+shot ffm-fat-large.ppm
+assert-nonuniform ffm-fat-large.ppm 64 40 1024 640
+key backspace
+sleep 600
+wait [fm] navigate /mnt/fat/nested entries=3
+key backspace
+sleep 600
+wait [fm] navigate /mnt/fat entries=4
+
+# Close through the titlebar close control and verify allocator baseline.
+move 127 -61
+sleep 60
+repeat 4
+move 127 0
+sleep 60
+endrepeat
+move 77 0
+sleep 200
+click left
+sleep 500
+wait [wm] close id=1
+expect [fm] close
+sleep 400
+alloc-equal baseline
+alloc-fails-zero
+shot ffm-desktop.ppm
+
+# Reopen File Manager, verify root listing, then close again.
+move -127 91
+sleep 40
+repeat 7
+move -127 91
+sleep 40
+endrepeat
+move -13 5
+sleep 200
+click left
+sleep 400
+move 74 -118
+sleep 200
+click left
+sleep 900
+wait [app] launch id=file-manager window=2
+expect [fm] root / entries=5
+shot ffm-reopened.ppm
+assert-nonuniform ffm-reopened.ppm 64 40 1024 640
+repeat 7
+move 127 -88
+sleep 40
+endrepeat
+move 66 1
+sleep 200
+click left
+sleep 500
+wait [wm] close id=2
+expect [fm] close
+sleep 400
+alloc-equal baseline
+alloc-fails-zero
+expect-count 0 [fm] error
+expect-clean

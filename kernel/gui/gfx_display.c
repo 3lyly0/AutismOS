@@ -37,6 +37,25 @@ static void debug_print_u32(uint32 v) {
     debug_print(out);
 }
 
+static void debug_print_u64(uint64 v) {
+    char rev[24];
+    char out[25];
+    uint32 n = 0;
+    if (v == 0) {
+        debug_print("0");
+        return;
+    }
+    while (v > 0 && n < sizeof(rev)) {
+        rev[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    for (uint32 i = 0; i < n; i++) {
+        out[i] = rev[n - 1u - i];
+    }
+    out[n] = '\0';
+    debug_print(out);
+}
+
 static int rect_clip_screen(gfx_rect_t* r, uint32* x0, uint32* y0,
                             uint32* x1, uint32* y1) {
     if (!r || r->w == 0 || r->h == 0) {
@@ -81,7 +100,19 @@ int gfx_display_init(void) {
     gfx_alloc_init();
     gfx_surface_t bb;
     if (gfx_surface_alloc(&bb, width, height) != 0) {
-        debug_print("[gfx] backbuffer allocation failed; GUI disabled\n");
+        gfx_alloc_stats_t fail_st;
+        gfx_alloc_get_stats(&fail_st);
+        uint64 need = (uint64)width * (uint64)height * 4u;
+        debug_print("[gfx] backbuffer allocation failed width=");
+        debug_print_u32(width);
+        debug_print(" height=");
+        debug_print_u32(height);
+        debug_print(" bytes=");
+        debug_print_u64(need);
+        debug_print(" budget=");
+        debug_print_u64(fail_st.budget);
+        debug_print("; GUI disabled\n");
+        gfx_alloc_log("backbuffer-failed");
         return -1;
     }
     g_display.fb = (volatile uint8*)(uintptr)base;
@@ -105,7 +136,7 @@ int gfx_display_init(void) {
     debug_print(" pitch=");
     debug_print_u32(pitch);
     debug_print(" bpp=32 framebuffer=yes budget=");
-    debug_print_u32((uint32)st.budget);
+    debug_print_u64(st.budget);
     debug_print(" backbuffer=");
     debug_print_hex64((uint64)(uintptr)bb.pixels);
     debug_print(" bytes=");

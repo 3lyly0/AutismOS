@@ -1,0 +1,83 @@
+# Low-memory (-m 256) GUI run: budget shrinks but baseline/apps fit cleanly.
+wait [gfx] alloc op=baseline
+wait [app] registered=2
+wait [fm] selftest PASS
+wait SYSMON: selftest PASS
+wait WM: selftest PASS
+wait GUI: damage selftest PASS
+wait GUI: widget selftest PASS
+wait POINTER: selftest PASS
+expect [gfx] display 1280x800 pitch=5120 bpp=32 framebuffer=yes
+sleep 400
+alloc-fails-zero
+alloc-mark baseline
+
+# Launch File Manager and System Monitor.
+move -508 385
+sleep 150
+move -84 0
+sleep 150
+click left
+sleep 400
+move 74 -118
+sleep 200
+click left
+sleep 900
+wait [app] launch id=file-manager window=1
+expect [fm] root / entries=5
+move -74 118
+sleep 150
+click left
+sleep 400
+move 74 -96
+sleep 200
+click left
+sleep 900
+wait [app] launch id=sysmon window=2
+expect [sysmon] open window=2
+shot lowmem-both.ppm
+assert-nonuniform lowmem-both.ppm 64 40 1024 640
+assert-nonuniform lowmem-both.ppm 700 120 500 480
+
+# Resize and drag System Monitor under the low budget. Large pointer moves
+# are split into short chunks so the PS/2 queue drains before the drag press.
+move 107 -97
+sleep 60
+repeat 9
+move 107 0
+sleep 60
+endrepeat
+sleep 150
+drag left -180 -180 18 0.01
+sleep 400
+expect [wm] resize id=2 w=320 h=300
+move -152 -280
+sleep 150
+drag left -600 0 120 0.005
+sleep 400
+expect [wm] move id=2 x=100 y=120
+alloc-fails-zero
+
+# Close both windows and verify the allocator returns to baseline.
+move 149 0
+sleep 150
+click left
+sleep 500
+wait [wm] close id=2
+expect [sysmon] close
+repeat 5
+move 120 -16
+sleep 50
+endrepeat
+move 68 0
+sleep 200
+click left
+sleep 500
+wait [wm] close id=1
+expect [fm] close
+sleep 400
+alloc-equal baseline
+alloc-fails-zero
+shot lowmem-desktop.ppm
+assert-nonuniform lowmem-desktop.ppm 0 770 1280 30
+expect-clean

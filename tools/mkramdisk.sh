@@ -27,9 +27,14 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$STAGE/etc" "$STAGE/nested" "$STAGE/empty"
-cp "$SRC_DIR/hello.txt" "$STAGE/hello.txt"
-cp "$SRC_DIR/etc/version" "$STAGE/etc/version"
-cp "$SRC_DIR/nested/file.txt" "$STAGE/nested/file.txt"
+# Text fixtures are canonicalized to LF in the ramdisk so CRLF checkouts of the
+# tracking tree (for example on Windows) do not change the VFS fixture bytes.
+normalize_text() {
+    sed 's/\r$//' "$1" > "$2"
+}
+normalize_text "$SRC_DIR/hello.txt" "$STAGE/hello.txt"
+normalize_text "$SRC_DIR/etc/version" "$STAGE/etc/version"
+normalize_text "$SRC_DIR/nested/file.txt" "$STAGE/nested/file.txt"
 cp "$SRC_DIR/big.bin" "$STAGE/big.bin"
 
 # Normalize permissions regardless of the source filesystem (e.g. WSL drvfs).

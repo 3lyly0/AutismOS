@@ -10,6 +10,7 @@
 #include "gfx_widget.h"
 #include "gfx_compositor.h"
 #include "gfx_display.h"
+#include "gfx_alloc.h"
 #include "gfx_pointer.h"
 #include "ux.h"
 #include "xhci.h"
@@ -1619,6 +1620,7 @@ static int native_shell_init(void) {
     g_native.pause_dirty = 0;
     g_native.active = 1;
     gfx_compositor_invalidate_all();
+    gfx_alloc_log("baseline");
     return 0;
 
 fail:
@@ -1988,11 +1990,6 @@ void desktop_draw_window(window_t* w) {
     if (g_native.active) {
         desktop_mark_window_dirty(w);
     }
-}
-
-void desktop_draw_mouse_direct(void) {
-    /* Compatibility no-op: the cursor is a compositor overlay and must never
-     * be drawn directly into the backbuffer from IRQ/legacy callers. */
 }
 
 void desktop_draw(void) {

@@ -1,0 +1,204 @@
+# Final GUI smoke: retained surfaces, multi-window overlap, input, themes,
+# resize/drag/maximize, close lifecycle, alloc baseline and idle presents.
+wait [gfx] alloc op=baseline
+wait [app] registered=2
+wait [fm] selftest PASS
+wait SYSMON: selftest PASS
+wait WM: selftest PASS
+wait GUI: damage selftest PASS
+wait GUI: widget selftest PASS
+wait POINTER: selftest PASS
+sleep 400
+alloc-fails-zero
+alloc-mark baseline
+shot final-desktop.ppm
+assert-nonuniform final-desktop.ppm 0 0 1280 800
+assert-nonuniform final-desktop.ppm 0 770 1280 30
+
+# Launch File Manager from the start menu (first app row).
+move -508 385
+sleep 150
+move -84 0
+sleep 150
+click left
+sleep 400
+move 74 -118
+sleep 200
+click left
+sleep 900
+wait [app] launch id=file-manager window=1
+expect [fm] root / entries=5
+
+# Launch System/Debug Viewer from the start menu (second app row).
+move -74 118
+sleep 150
+click left
+sleep 400
+move 74 -96
+sleep 200
+click left
+sleep 900
+wait [app] launch id=sysmon window=2
+expect [sysmon] open window=2
+shot final-both.ppm
+assert-nonuniform final-both.ppm 64 40 1024 640
+assert-nonuniform final-both.ppm 700 120 500 480
+assert-nonuniform final-both.ppm 0 770 1280 30
+
+# Visit viewer tabs and leave Frame active.
+move 400 -300
+sleep 150
+move 307 -226
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Frame
+sleep 200
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Memory
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Input
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Windows
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=VFS
+move -200 0
+sleep 120
+move -200 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Display
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Frame
+
+# Refresh and cycle theme from the viewer.
+move -74 200
+sleep 120
+move 0 201
+sleep 200
+click left
+sleep 300
+expect [sysmon] refresh
+move 112 0
+sleep 200
+click left
+sleep 300
+expect [gui] theme=default-light
+expect [sysmon] theme-cycle=default-light
+sleep 700
+shot final-theme-light.ppm
+assert-region-differs final-both.ppm final-theme-light.ppm 65 65 500 200
+assert-region-differs final-both.ppm final-theme-light.ppm 709 152 480 300
+assert-region-differs final-both.ppm final-theme-light.ppm 300 770 400 20
+
+# Resize System Monitor while stats update.
+move 325 28
+sleep 150
+drag left -180 -180 18 0.01
+sleep 500
+expect [wm] drag-start id=2 region=resize
+expect [wm] resize id=2 w=320 h=300
+expect [wm] drag-end id=2
+shot final-sysmon-resized.ppm
+assert-nonuniform final-sysmon-resized.ppm 700 120 320 300
+assert-nonuniform final-sysmon-resized.ppm 64 40 1024 640
+
+# Drag System Monitor across File Manager.
+move -152 -280
+sleep 200
+drag left -600 0 300 0.005
+sleep 700
+expect [wm] drag-start id=2 region=titlebar
+expect [wm] move id=2 x=100 y=120
+expect [wm] drag-end id=2
+expect [gui] frame=
+shot final-overlap.ppm
+assert-nonuniform final-overlap.ppm 100 120 320 300
+assert-nonuniform final-overlap.ppm 64 40 1024 640
+
+# Move System Monitor away, then resize File Manager.
+drag left 760 180 10 0.005
+sleep 500
+expect [wm] move id=2 x=860 y=300
+expect [wm] drag-end id=2
+move 60 180
+sleep 150
+move 0 180
+sleep 200
+drag left -400 -100 20
+sleep 600
+expect [wm] drag-start id=1 region=resize
+expect [wm] resize id=1 w=624 h=540
+expect [wm] drag-end id=1
+shot final-fm-resized.ppm
+assert-nonuniform final-fm-resized.ppm 64 40 624 540
+assert-nonuniform final-fm-resized.ppm 860 300 320 300
+
+# Maximize and restore System Monitor.
+move 300 -200
+sleep 150
+move 171 -60
+sleep 200
+click left
+sleep 500
+expect [wm] maximize id=2 x=4 y=4 w=1272 h=762
+shot final-sysmon-maximized.ppm
+assert-nonuniform final-sysmon-maximized.ppm 4 4 1272 762
+move 96 -296
+sleep 200
+click left
+sleep 500
+expect [wm] restore id=2 x=860 y=300 w=320 h=300
+shot final-sysmon-restored.ppm
+assert-nonuniform final-sysmon-restored.ppm 860 300 320 300
+
+# Close File Manager: System Monitor and desktop remain live.
+move -285 36
+sleep 150
+move -285 0
+sleep 200
+click left
+sleep 500
+expect [wm] close id=1
+expect [fm] close
+shot final-after-close-fm.ppm
+assert-nonuniform final-after-close-fm.ppm 860 300 320 300
+assert-nonuniform final-after-close-fm.ppm 0 770 1280 30
+
+# Close System Monitor: desktop restored and allocator returns to baseline.
+move 246 130
+sleep 150
+move 246 130
+sleep 200
+click left
+sleep 600
+expect [wm] close id=2
+expect [sysmon] close
+sleep 400
+alloc-equal baseline
+alloc-fails-zero
+shot final-desktop-clean.ppm
+assert-nonuniform final-desktop-clean.ppm 0 770 1280 30
+
+# Idle compositor: no presents while the desktop has no damage.
+count-mark idle [gui] frame=
+sleep 1500
+count-same idle [gui] frame=
+expect-count 0 [fm] error
+expect-clean

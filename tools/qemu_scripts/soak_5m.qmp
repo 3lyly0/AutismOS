@@ -1,0 +1,320 @@
+# Multi-minute GUI soak: cursor trails, File Manager FAT navigation/preview,
+# System/Debug Viewer tabs/refresh/theme cycles, repeated window moves and
+# resizes, allocation baseline checks, and quiet idle compositor.
+# Run with --boot bios/FAT and --boot uefi (FAT_IMAGE=build/fat32.img).
+wait [gfx] alloc op=baseline
+wait [app] registered=2
+wait [fm] selftest PASS
+wait SYSMON: selftest PASS
+wait WM: selftest PASS
+wait GUI: damage selftest PASS
+wait GUI: widget selftest PASS
+wait POINTER: selftest PASS
+expect FAT: /etc/hello.txt size=24 read=PASS
+expect FAT: /big.bin size=5000 pattern=PASS
+expect [gfx] display 1280x800 pitch=5120 bpp=32 framebuffer=yes
+sleep 400
+alloc-fails-zero
+alloc-mark boot
+shot soak-desktop.ppm
+
+# Idle-desktop cursor trail check before any windows are open.
+shot soak-cursor-a.ppm
+move -440 -280
+sleep 200
+shot soak-cursor-b.ppm
+assert-region-differs soak-cursor-a.ppm soak-cursor-b.ppm 630 390 30 30
+move 440 280
+sleep 200
+shot soak-cursor-restored.ppm
+assert-region-equal soak-cursor-a.ppm soak-cursor-restored.ppm 0 0 1280 800
+
+# Launch File Manager from the start menu (first app row).
+move -508 385
+sleep 150
+move -84 0
+sleep 150
+click left
+sleep 400
+move 74 -118
+sleep 200
+click left
+sleep 900
+wait [app] launch id=file-manager window=1
+expect [fm] root / entries=5
+
+# Launch System/Debug Viewer from the start menu (second app row).
+move -74 118
+sleep 150
+click left
+sleep 400
+move 74 -96
+sleep 200
+click left
+sleep 900
+wait [app] launch id=sysmon window=2
+expect [sysmon] open window=2
+sleep 400
+alloc-mark open
+
+# Switch File Manager to the FAT fixture mount from the sidebar.
+move 28 -107
+sleep 60
+repeat 4
+move 0 -107
+sleep 60
+endrepeat
+move 0 1
+sleep 150
+click left
+sleep 600
+wait [fm] navigate /mnt/fat entries=4
+
+# Repeated FAT navigation and previews (text, hex, truncation, sidebar).
+repeat 34
+move 115 -20
+sleep 60
+move 100 0
+sleep 120
+doubleclick left
+sleep 500
+move 0 -22
+sleep 100
+click left
+sleep 500
+move -215 42
+sleep 80
+click left
+sleep 500
+move 215 24
+sleep 120
+click left
+sleep 500
+move -215 -24
+sleep 80
+click left
+sleep 500
+endrepeat
+
+# Cursor trail check over the static File Manager area with both windows open.
+move 50 0
+sleep 60
+move 0 100
+sleep 60
+move 0 45
+sleep 120
+shot soak-trail-a.ppm
+move 400 0
+sleep 300
+shot soak-trail-b.ppm
+move -400 0
+sleep 300
+shot soak-trail-restored.ppm
+assert-region-differs soak-trail-a.ppm soak-trail-b.ppm 190 290 30 30
+assert-region-equal soak-trail-a.ppm soak-trail-restored.ppm 190 290 30 30
+
+# Move to the System/Debug Viewer tab bar (Frame tab) and cycle every tab.
+move 120 -27
+sleep 60
+repeat 4
+move 120 -27
+sleep 60
+endrepeat
+move 29 -2
+sleep 150
+click left
+sleep 300
+repeat 16
+click left
+sleep 150
+move 80 0
+sleep 80
+click left
+sleep 150
+move 80 0
+sleep 80
+click left
+sleep 150
+move 80 0
+sleep 80
+click left
+sleep 150
+move 80 0
+sleep 80
+click left
+sleep 150
+move -100 0
+sleep 40
+move -100 0
+sleep 40
+move -100 0
+sleep 40
+move -100 0
+sleep 80
+click left
+sleep 150
+move 80 0
+sleep 80
+click left
+sleep 150
+endrepeat
+
+# Three full F2 theme cycles (dark -> light -> high-contrast -> dark).
+key f2
+sleep 400
+expect [gui] theme=default-light
+key f2
+sleep 400
+expect [gui] theme=high-contrast
+key f2
+sleep 400
+expect [gui] theme=default-dark
+key f2
+sleep 400
+expect [gui] theme=default-light
+key f2
+sleep 400
+expect [gui] theme=high-contrast
+key f2
+sleep 400
+expect [gui] theme=default-dark
+key f2
+sleep 400
+expect [gui] theme=default-light
+key f2
+sleep 400
+expect [gui] theme=high-contrast
+key f2
+sleep 400
+expect [gui] theme=default-dark
+
+# Repeated System/Debug Viewer refresh.
+move 0 200
+sleep 60
+move -74 201
+sleep 150
+click left
+sleep 300
+expect [sysmon] refresh
+repeat 9
+click left
+sleep 300
+endrepeat
+
+# Repeated resize pairs from the System Monitor grip back to original size.
+move 109 7
+sleep 50
+repeat 3
+move 109 7
+sleep 50
+endrepeat
+move 1 0
+sleep 120
+repeat 30
+drag left -180 -180 18 0.03
+sleep 300
+drag left 180 180 18 0.03
+sleep 600
+alloc-equal open
+alloc-fails-zero
+endrepeat
+
+# Move to the System Monitor titlebar and repeat drags back to its origin.
+move -120 -115
+sleep 60
+repeat 2
+move -120 -115
+sleep 60
+endrepeat
+move -32 -115
+sleep 150
+repeat 20
+drag left -100 80 10 0.03
+sleep 250
+drag left 100 -80 10 0.03
+sleep 250
+expect [wm] move id=2 x=700 y=120
+alloc-equal open
+endrepeat
+
+# Continuous fast titlebar drags to exercise FPS pacing and damage tracking.
+# Use 30 steps of 10 px at 10 ms (1000 px/s) so QEMU's 16-byte PS/2 queue
+# never drops packets and the window returns exactly to its origin.
+repeat 8
+drag left -300 0 30 0.01
+sleep 80
+drag left 300 0 30 0.01
+sleep 120
+endrepeat
+sleep 1500
+expect [wm] move id=2 x=700 y=120
+
+# Second cursor trail check near the end of the soak.
+repeat 5
+move -120 0
+sleep 50
+endrepeat
+move 0 100
+sleep 60
+move 0 68
+sleep 120
+shot soak-trail2-a.ppm
+move 400 0
+sleep 300
+shot soak-trail2-b.ppm
+move -400 0
+sleep 300
+shot soak-trail2-restored.ppm
+assert-region-differs soak-trail2-a.ppm soak-trail2-b.ppm 190 290 30 30
+assert-region-equal soak-trail2-a.ppm soak-trail2-restored.ppm 190 290 30 30
+
+# Close System Monitor, then File Manager; allocator returns to boot baseline.
+repeat 8
+move 120 -20
+sleep 50
+endrepeat
+move 29 -8
+sleep 150
+click left
+sleep 500
+wait [wm] close id=2
+expect [sysmon] close
+move -112 0
+sleep 60
+move 0 -80
+sleep 150
+click left
+sleep 500
+wait [wm] close id=1
+expect [fm] close
+sleep 500
+alloc-equal boot
+alloc-fails-zero
+shot soak-desktop-clean.ppm
+assert-nonuniform soak-desktop-clean.ppm 0 770 1280 30
+
+# Idle compositor: no presents while the desktop has no damage.
+sleep 400
+count-mark idle [gui] frame=
+sleep 1500
+count-same idle [gui] frame=
+
+# Aggregate operation counts proving the full soak workload ran.
+expect-at-least 34 [fm] navigate /mnt/fat/etc entries=1
+expect-at-least 68 [fm] navigate /mnt/fat entries=4
+expect-at-least 34 [fm] preview /mnt/fat/etc/hello.txt bytes=24 mode=text truncated=0
+expect-at-least 34 [fm] preview /mnt/fat/big.bin bytes=4096 mode=hex truncated=1
+expect-at-least 15 [sysmon] tab=Frame
+expect-at-least 15 [sysmon] tab=Memory
+expect-at-least 15 [sysmon] tab=Input
+expect-at-least 15 [sysmon] tab=Windows
+expect-at-least 15 [sysmon] tab=VFS
+expect-at-least 15 [sysmon] tab=Display
+expect-at-least 10 [sysmon] refresh
+expect-at-least 30 [wm] resize id=2 w=320 h=300
+expect-at-least 30 [wm] resize id=2 w=500 h=480
+expect-at-least 3 [gui] theme=default-light
+expect-at-least 3 [gui] theme=high-contrast
+expect-at-least 4 [gui] theme=default-dark
+expect-count 0 [fm] error
+expect-clean

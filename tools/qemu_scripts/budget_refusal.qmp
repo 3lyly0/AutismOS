@@ -1,0 +1,15 @@
+# Budget refusal: run with --memory 16 so the 4 MiB 1280x800 backbuffer
+# exceeds the 2 MiB GUI budget.  Boot continues without panic and logs clearly.
+wait [gfx] backbuffer allocation failed
+expect GFX: alloc budget=0x0000000000200000 bytes
+expect [gfx] backbuffer allocation failed width=1280 height=800 bytes=4096000 budget=2097152; GUI disabled
+expect [gfx] alloc op=backbuffer-failed current=0 pages=0 peak=0 allocs=0 fails=1
+wait VFS: PASS
+wait WM: selftest PASS
+sleep 400
+allow-warning backbuffer allocation failed
+expect-count 0 [gfx] display 1280x800
+expect-count 0 [gfx] alloc op=baseline
+expect-count 0 GFX: backend selftest PASS
+shot budget-refusal.ppm
+expect-clean

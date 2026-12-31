@@ -1,8 +1,10 @@
 # AutismOS — Kernel Internals
 
 This document describes the current 64-bit kernel implemented under `kernel/`
-with support from `asm/`, `include/`, `drivers/`, and `lib/`. The baseline is
-`v0.64-vfs-baseline`.
+with support from `asm/`, `include/`, `drivers/`, and `lib/`. The tree builds
+on the `v0.64-vfs-baseline` tag and adds the native retained-surface desktop
+GUI, window manager, reusable widget/theme toolkit, and File Manager and
+System/Debug Viewer applications.
 
 ## 1. Boot Entry and Kernel Initialization
 
@@ -17,20 +19,34 @@ PAE, Long Mode (`EFER.LME`), and paging, then far-jumps to 64-bit code and calls
 
 `kmain` performs the boot sequence:
 
-1. Walk the Multiboot2 tags for a usable 24/32-bpp linear framebuffer and snapshot
-   boot modules (`MB2 modules: N`).
+1. Walk the Multiboot2 tags for a usable linear framebuffer (preferring
+   1280x800x32) and snapshot boot modules (`MB2 modules: N`). If no linear
+   framebuffer exists, the legacy VGA path is recorded as a fallback.
 2. Install the runtime GDT64, IDT64, ISR table, PIT timer (1000 Hz), and timer
    IRQ handler.
 3. Initialize the 64-bit PMM from the Multiboot2 memory map, then build and
    enable the kernel page tables. Map the framebuffer uncached if present.
-4. Initialize the VFS, block-device registry, and USTAR ramdisk; run their
+4. Initialize the GUI allocator (`GFX: alloc budget=...`), allocate the native
+   32bpp shadow backbuffer in `gfx_display_init()`, run the surface/raster/text
+   selftest, and create the retained scene root and paced compositor. A missing
+   framebuffer or over-budget backbuffer logs `GUI disabled` and continues
+   without panic.
+5. Initialize the VFS, block-device registry, and USTAR ramdisk; run their
    in-kernel selftests. Probe ATA disks, attempt a read-only FAT mount, and run
    the boot VFS demo (non-fatal if root filesystem or disk is absent).
-5. Draw the graphics/UX boot screen, initialize keyboard/syscall/user-mode
-   scaffolding, TSS `rsp0`/IST1, shared memory, input manager, theme, PS/2 mouse,
-   task/process scaffolding, xHCI USB, and the desktop.
-6. Enable interrupts (`sti`), play the startup beep, and enter the desktop loop:
-   draw desktop, poll xHCI, update its status line, and `hlt`.
+6. Draw the graphics/UX boot screen and, when the native display is active, run
+   the display backend selftest.
+7. Initialize keyboard/syscall/user-mode scaffolding, TSS `rsp0`/IST1, shared
+   memory, raw input helpers, and the central input manager (with selftest),
+   then the theme, app registry (File Manager and System/Debug Viewer
+   selftests), and window-manager selftest.
+8. Initialize the PS/2 mouse, task/process scaffolding, xHCI USB, and the
+   desktop shell, then run the compositor damage, widget, and pointer/cursor
+   selftests.
+9. Enable interrupts (`sti`), play the startup beep, and enter the main loop:
+   `usb_poll()`, `usb_draw_status()`, `input_pump()`, `desktop_draw()`, `hlt`,
+   then `gui_pump()` to composite/present when a paced frame deadline and
+   damage are due.
 
 Legacy Multiboot1 boot is not supported: `memory_init()` panics with a message
 to use Multiboot2.
@@ -205,6 +221,8 @@ cycle/corruption is detected with Brent's algorithm and returns `-EIO`.
 `fat_boot_init()` mounts the first available disk at `/mnt/fat` and runs bounded
 checks (`readdir`, `read`, `stat`, missing path, directory open, write-open).
 Missing disk, invalid image, and corrupt chains are non-fatal and logged.
+FAT12, FAT16, and FAT32 fixture images are generated deterministically by
+`tools/make_gui_fixtures.sh` (see [building.md](building.md)).
 
 ### Boot demo
 
@@ -215,7 +233,103 @@ On no root filesystem it prints `VFS: demo skipped (no bootfs)` and the desktop
 draws a yellow status panel instead of the green pass panel. Demo failure never
 panics the kernel.
 
-## 8. Tasks, Processes, IPC, Syscalls, and User Mode
+## 8. Desktop GUI Subsystems
+
+**Files:** `kernel/gui/gfx_surface.c`, `gfx_raster.c`, `gfx_font.c`,
+`gfx_alloc.c`, `gfx_display.c`, `gfx_scene.c`, `gfx_compositor.c`,
+`gfx_frame.c`, `gfx_theme.c`, `gfx_widget.c`, `gfx_event.c`, `gfx_pointer.c`,
+`gfx_cursor.c`, `gfx_stats.c`, `gfx_selftest.c`, `wm.c`,
+`kernel/apps/app_registry.c`, `file_manager.c`, `sysmon.c`,
+`kernel/ux/desktop.c`, and headers in `include/gfx*.h`, `include/wm.h`,
+`include/desktop.h`.
+
+### Surfaces and GUI allocator
+
+- All GUI layers draw into 32bpp `0xAARRGGBB` retained surfaces (`gfx.h`).
+  `gfx_surface.c` allocates pixel storage through `gfx_alloc.c`, which manages
+  page-contiguous PMM frames (not `kmalloc`) under a budget of
+  `clamp(total_RAM / 8, 2 MiB, 64 MiB)`. Deep allocations therefore fail
+  cleanly against the budget instead of fragmenting the kernel heap.
+- Boot logs `[gfx] display <w>x<h> pitch=<n> bpp=32 framebuffer=yes budget=<n>
+  backbuffer=<hex> bytes=<hex>`. With 1 GiB RAM the budget is 64 MiB
+  (`67108864`), at 256 MiB it is `33538048`, and the baseline 1280x800x32
+  display allocates one 4,096,000-byte (1,000-page) backbuffer. GUI surfaces
+  log `[gfx] alloc op=<tag> current=<bytes> pages=<n> peak=<bytes>
+  allocs=<n> fails=<n>` after lifecycle events (`baseline`, `create`,
+  `resize`, `close`, `maximize`, `restore`, `alloc-failed`,
+  `backbuffer-failed`).
+- `gfx_display.c` requires a 32bpp Multiboot2/UEFI GOP linear framebuffer and
+  presents damaged rectangles from the shadow backbuffer to the uncached
+  framebuffer MMIO window. If the framebuffer is missing/unsupported or the
+  shadow backbuffer does not fit the budget, boot logs
+  `[gfx] backbuffer allocation failed width=... height=... bytes=... budget=...; GUI disabled`
+  (or the equivalent no-linear-framebuffer/unusable-format message) and
+  continues running VFS/WM selftests without panic.
+
+### Retained scene, dirty-rectangle compositor, and pacing
+
+- `gfx_scene.c` holds a bounded z-ordered retained scene (64 nodes max) of
+  borrowed surface/rectangle nodes with clip, opacity, hit-testing, restack,
+  move/resize/remove, and edit-damage tracking.
+- `gfx_compositor.c` gathers explicit invalidation, scene edit damage, and
+  per-surface raster damage into a bounded merged/clipped rectangle list (32
+  rects max), composites only those clipped rectangles into the shadow
+  backbuffer, overlays the software cursor last, and presents the exact same
+  rectangles to the framebuffer. Idle frames without damage do not present.
+- `gfx_frame.c` is driven by the 1 kHz PIT and schedules presents at 60 Hz
+  (16/17/17 ms intervals); missed deadlines are coalesced rather than queued.
+  Periodic COM1 stats report `[gui] frame=<n> fps=<n> avg_ms=<n> max_ms=<n>
+  rects=<n> px=<n> full=<n>`.
+
+### Themes, widgets, window manager, and desktop shell
+
+- `gfx_widget.c` implements the retained widget/event toolkit: panels, labels,
+  buttons, lists and scrollbars, text/hex previews, tabs, and window controls,
+  with focus/keyboard traversal, mouse capture, wheel handling, and damage
+  invalidation. `gfx_theme.c` defines `default-dark`, `default-light`, and
+  `high-contrast` palettes/metrics; `F2` cycles themes at runtime and logs
+  `[gui] theme=<name>` (viewer button cycles as well).
+- `wm.c` owns per-window retained chrome/client surfaces (up to 16 windows,
+  32-char titles), focus and z-order, titlebar drag, grip resize,
+  maximize/restore, close, client-rect clipping, and change notifications. It
+  logs `[wm] create`, `move`, `resize`, `maximize`, `restore`, `close`,
+  `drag-start`, and `drag-end` markers used by the QMP harness.
+- `kernel/ux/desktop.c` provides the native boot splash transition, desktop
+  wallpaper/grid, taskbar with start widget and app launcher, themed window
+  chrome, software-cursor scene attachment, and the main-loop draw/input pump.
+  The legacy VGA path remains only as a fallback when no linear framebuffer is
+  available.
+
+### Applications
+
+- **File Manager** (`kernel/apps/file_manager.c`, window id 1, 1024x640 at
+  64,40): read-only browser for the ramdisk `/` and, when mounted, `/mnt/fat`.
+  Listings cap at 256 entries (`listing truncated` status); previews cap at
+  4096 bytes with explicit truncation status, support text and hex modes
+  (toggle button), sort directories first, close the preview fd after each
+  read so repeated previews never exhaust `VFS_MAX_FDS=32`, and log `[fm] root`,
+  `[fm] navigate`, `[fm] preview`, `[fm] error`, and `[fm] close`.
+- **System/Debug Viewer** (`kernel/apps/sysmon.c`, window id 2, 500x480 at
+  700,120): tabbed viewer with Frame, Memory, Input, Windows, VFS, and Display
+  tabs, live refresh button, and theme-cycle button; logs `[sysmon] open`,
+  `[sysmon] tab=<name>`, `[sysmon] refresh`, `[sysmon] theme-cycle=<name>`, and
+  `[sysmon] close`.
+- `app_registry.c` registers both apps (`[app] registered=2`) and launches them
+  through the window manager (`[app] launch id=... window=...`).
+
+### Pointer state machine and software cursor
+
+- `gfx_pointer.c` decouples raw input events from GUI hit-testing: hover,
+  press/capture, drag after a 4 px threshold, release, click,
+  double-click within 400 ms, wheel, and cancellation. It logs `[pointer]`
+  state, hover, press, release, click, double-click, drag, wheel, and cancel
+  markers.
+- `gfx_cursor.c` builds a 12x19 ARGB arrow sprite (integer 2x scale on large
+  displays) composited as an overlay rather than a scene node. Moving the
+  cursor damages both the old and new rectangles so the retained scene restores
+  the old area with no trails.
+
+## 9. Tasks, Processes, IPC, Syscalls, and User Mode
 
 **Files:** `kernel/core/task.c`, `kernel/core/scheduler.c`,
 `kernel/core/process.c`, `kernel/ipc/ipc.c`, `kernel/ipc/shm.c`,
@@ -234,27 +348,40 @@ builds a 64-bit `iretq` frame with user selectors `0x1B`/`0x23`.
 load user programs; per-process address-space isolation, an ELF64 loader, and a
 full scheduler context switch remain future work.
 
-## 9. Logging and Selftests
+## 10. Logging and Selftests
 
 - `debug_print()`/`debug_print_hex64()` write serial diagnostics to COM1.
 - `print()` writes to the graphical text output and COM1.
-- Boot selftests run for VFS, block layer, and ramdisk (when a root ramdisk is
-  present). Failures panic with a clear message, except the VFS demo and FAT
-  probe which are intentionally non-fatal.
+- Boot selftests run for VFS, block layer, ramdisk (when a root ramdisk is
+  present), input manager, File Manager, System/Debug Viewer, window manager,
+  and (when the native display is active) the GUI surface/scene backend,
+  compositor damage/present path, widget toolkit, and pointer/cursor overlay.
+  Failures panic with a clear message, except the VFS demo, FAT probe, and
+  GUI-disabled backbuffer refusal path which are intentionally non-fatal.
+- Expected success markers include `VFS: PASS`, `GFX: selftest PASS`,
+  `GFX: scene selftest PASS`, `GFX: backend selftest PASS`, `INPUT: selftest
+  PASS`, `[fm] selftest PASS`, `SYSMON: selftest PASS`, `WM: selftest PASS`,
+  `GUI: damage selftest PASS`, `GUI: widget selftest PASS`, `POINTER: selftest
+  PASS`, `[app] registered=2`, `[gfx] display ...`, and `[gfx] alloc
+  op=baseline ... fails=0`.
 - Serial boot logs include PMM/PAGING statistics, framebuffer mapping details,
-  VFS selftest/demo results, FAT results, USB xHCI status, and desktop/input
-  behavior.
+  VFS selftest/demo results, FAT results, USB xHCI status, GUI allocator/display
+  lines, frame stats, and desktop/input behavior.
 
-## 10. Known Caveats
+## 11. Known Caveats
 
 - **Single IRQ14 warning:** on BIOS boots that touch a legacy ATA disk, a single
   `WARNING: Unhandled interrupt 0x0000002E` can appear once per boot. IRQ14 is
   the legacy ATA primary IRQ; the ATA driver is polled/bounded and no IRQ14
   handler is registered. It is harmless and never a storm. Masking IRQ14 or
   installing a no-op handler is an optional cleanup; non-ATA/UEFI logs are clean.
+- **PS/2 queue chunking in QMP tests:** QEMU's 16-byte i8042 queue drops large
+  single relative mouse moves; the QMP scripts split large moves into short
+  chunks with sleeps before clicks/drags (see [building.md](building.md)).
 - **Secure Boot:** Secure Boot ON cannot boot the unsigned ELF kernel under
   stock GRUB 2.14 (`shim_lock`) and OVMF's Secure Boot strict-NX relocator.
   Use Secure Boot OFF; see [building.md](building.md).
 - **Deferred runtime work:** ring-3 execution, per-process page tables, ELF
-  loader, FAT writes, graphics server IPC wiring, and networking initialization
-  are not active. See [architecture.md](architecture.md#scope-and-limitations).
+  loader, FAT writes, a userspace graphics service/protocol, and networking
+  initialization are not active. See
+  [architecture.md](architecture.md#scope-and-limitations).

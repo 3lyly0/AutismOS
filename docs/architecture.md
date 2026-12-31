@@ -8,13 +8,16 @@ Mode, and runs a single kernel/desktop environment with no hosted C library or
 underlying OS. The kernel is linked as an ELF64 executable at physical address
 `0x100000`; the boot entry is `_start` in `boot/bootloader.asm`.
 
-The current baseline (`v0.64-vfs-baseline`) provides the 64-bit platform,
-interrupts and timer, a 64-bit physical/virtual memory model, read-only
-block/filesystem support (USTAR ramdisk and FAT12/16/32), PS/2 and USB HID
-input, a framebuffer-backed desktop shell, and scaffolding for processes,
-syscalls, IPC, networking, and a graphics protocol. Some of that scaffolding is
-compiled into the kernel but not active at runtime; see
-[Scope and limitations](#scope-and-limitations).
+The current tree builds on `v0.64-vfs-baseline` and provides the 64-bit
+platform, interrupts and timer, a 64-bit physical/virtual memory model,
+read-only block/filesystem support (USTAR ramdisk and FAT12/16/32), PS/2 and
+USB HID input, and a native 1280x800x32 in-kernel desktop GUI. The GUI uses
+retained 32bpp surfaces, a dirty-rectangle compositor with timer-paced frames,
+a software cursor overlay, a window manager, reusable widgets/themes, File
+Manager, and System/Debug Viewer. Legacy 8-bit VGA Mode 13h drawing remains
+only as an isolated boot fallback. Scaffolding for processes, syscalls, IPC,
+and networking still compiles into the kernel but is not active at runtime;
+see [Scope and limitations](#scope-and-limitations).
 
 ## Boot Flow
 
@@ -35,9 +38,10 @@ flowchart TD
     K0 --> K1["GDT64, IDT64, PIC, PIT 1 kHz, TSS64 + IST1"]
     K1 --> K2["PMM from MB2 memory map"]
     K2 --> K3["4-level page tables + CR3\nframebuffer mapped uncached"]
-    K3 --> K4["VFS/block/ramdisk init + selftests\nATA probe, FAT mount, VFS demo"]
-    K4 --> K5["Graphics boot screen, input, xHCI, desktop"]
-    K5 --> LOOP["Main loop: draw desktop, poll xHCI,\nupdate status, hlt"]
+    K3 --> K4["GUI allocator/display backbuffer + GFX selftests\nscene root + timed compositor"]
+    K4 --> K5["VFS/block/ramdisk init + selftests\nATA probe, FAT mount, VFS demo"]
+    K5 --> K6["Boot screen, input manager, theme, apps\nWM/pointer/compositor selftests"]
+    K6 --> LOOP["Main loop: usb_poll, input_pump,\ndesktop_draw, hlt, gui_pump"]
 ```
 
 The 32-bit trampoline installs temporary page tables for the first 4 GiB and
@@ -101,26 +105,71 @@ allocator) and `kernel/core/memory.c` (4-level paging and MMIO mapping).
 
 ## Runtime Model
 
-- **Graphics:** all UI drawing targets a 320x200 8-bit software backbuffer with
-  a fixed palette and bitmap font. Two presentation backends exist:
-  VGA Mode 13h fallback (BIOS) and a Multiboot2 linear framebuffer (24/32 bpp),
-  which scales the backbuffer to the firmware mode. The preferred MB2 mode is
-  1280x800x32; framebuffer mapping is capped at 2560x1440. The framebuffer
-  physical base is a full 64-bit address and is mapped uncached after paging.
-- **Desktop:** `kernel/ux/desktop.c` provides a boot animation/shell, taskbar,
-  launcher menu, software cursor, and a window manager API (up to 8 windows)
-  with focus/z-order, drag, resize, maximize/restore, close, and per-window
-  draw/key/mouse callbacks. No applications are bundled and the launcher shows
-  status text only. A boot-time VFS result panel is drawn persistently on the
-  desktop.
-- **Input:** PS/2 keyboard and mouse drivers and a central input manager for
-  event queue, listeners, and mouse settings. `drivers/usb/xhci.c` polls an xHCI
-  controller for USB HID boot-protocol keyboards and mice and injects their
-  events into the same input pipeline. When USB HID is active, the xHCI driver
-  disables the PS/2 ports and can re-enumerate devices after unplug/replug.
-- **Main loop:** once interrupts are enabled, the kernel loops drawing the
-  desktop, polling xHCI, updating its status line, and executing `hlt` until the
-  next interrupt.
+### Graphics, surfaces, and compositor
+
+- **Color/surface model:** CPU-side pixels are 32bpp `0xAARRGGBB` (`gfx.h`).
+  All UI drawing targets retained surfaces (`gfx_surface_t`), never VRAM
+  directly. `kernel/gui/gfx_surface.c` allocates page-backed pixel buffers
+  through the GUI allocator and tracks clipping and damage rectangles.
+- **Display backend:** `kernel/gui/gfx_display.c` requires a 32bpp linear
+  framebuffer, records the 64-bit physical base and channel shifts, and
+  allocates a full native shadow backbuffer. The baseline 1280x800x32 mode uses
+  a 5120-byte pitch and a 4,096,000-byte (1,000-page) backbuffer. Framebuffer
+  MMIO is mapped uncached after paging; mapping is capped at 2560x1440. The
+  legacy 8-bit VGA Mode 13h path in `drivers/video/graphics.c` and
+  `boot_animation.c` is retained only as an isolated boot/fallback path; the old
+  320x200 GUI backbuffer/scaling path and duplicate UI/theme/widget helpers are
+  removed.
+- **GUI allocator:** `kernel/gui/gfx_alloc.c` manages page-contiguous PMM
+  frames (large buffers never depend on `kmalloc`) with a budget of
+  `clamp(total_RAM / 8, 2 MiB, 64 MiB)`. At boot it logs
+  `GFX: alloc budget=...`. Every surface lifecycle/failure logs one parseable
+  line: `[gfx] alloc op=<tag> current=<bytes> pages=<n> peak=<bytes>
+  allocs=<n> fails=<n>`. If the backbuffer cannot fit, boot logs
+  `[gfx] backbuffer allocation failed ...; GUI disabled` and continues without
+  panic (VFS/WM selftests still run).
+- **Scene and compositor:** `gfx_scene.c` keeps a bounded z-ordered retained
+  scene (64 nodes) of borrowed surfaces/solid rectangles with clip rects,
+  opacity, hit testing, and edit damage. `gfx_compositor.c` collects explicit
+  invalidations plus scene and per-surface damage into a bounded merged/clipped
+  rectangle list (32 rects), composites only those rectangles into the shadow
+  backbuffer, overlays the software cursor last, and presents the same
+  rectangles to the framebuffer. Idle frames with no damage perform no present.
+- **Frame pacing:** `gfx_frame.c` is driven by the 1 kHz PIT and caps presents
+  at 60 Hz using a 16/17 ms schedule; missed deadlines are coalesced rather
+  than queued. Periodic serial stats report
+  `[gui] frame=<n> fps=<n> avg_ms=<n> max_ms=<n> rects=<n> px=<n> full=<n>`.
+- **Window manager and themes:** `gfx_widget.c` provides retained panels,
+  labels, buttons, list/scroll/text/hex previews, tabs, and window controls;
+  `gfx_theme.c` provides `default-dark`, `default-light`, and `high-contrast`
+  metrics/colors (`F2` cycles themes). `wm.c` owns retained window chrome and
+  client surfaces, supports up to 16 windows with focus/z-order, titlebar drag,
+  grip resize, maximize/restore, close, and invalidation of only affected
+  regions. Reusable app code registers through `kernel/apps/app_registry.c`.
+- **Applications:** `file_manager.c` is a read-only browser for the ramdisk `/`
+  and `/mnt/fat` mounts, capped at 256 entries per listing and 4096 preview
+  bytes with explicit truncation status, text/hex modes, and per-preview fd
+  close. `sysmon.c` is the System/Debug Viewer with live Frame, Memory, Input,
+  Windows, VFS, and Display tabs plus refresh and theme-cycle controls.
+- **Software cursor:** `gfx_cursor.c`/`gfx_pointer.c` implement a 12x19 ARGB
+  arrow (integer 2x on large displays) composited as an overlay rather than a
+  scene node. Moving it damages both old and new rectangles, so the retained
+  scene restores the old area with no trails. The pointer state machine handles
+  hover, press/capture, drag after a 4 px threshold, release, click,
+  double-click within 400 ms, wheel, and cancellation.
+
+### Input and main loop
+
+- **Input pipeline:** PS/2 keyboard/mouse IRQs and polling xHCI USB HID
+  inject events into the central input manager; producers only enqueue, and
+  the main-loop `input_pump()` dispatches listeners. No UI or window-manager
+  code runs in IRQ context. Mouse coordinates are native pixels with corner
+  clamping; multiple input sources share the same path without duplicate
+  delivery.
+- **Main loop:** after `sti`, the kernel repeatedly calls `usb_poll()`,
+  `usb_draw_status()`, `input_pump()`, and `desktop_draw()`, then executes
+  `hlt` until the next interrupt and runs `gui_pump()` to render/present when
+  the paced frame deadline and damage are due.
 
 ## Storage and VFS
 
@@ -150,6 +199,42 @@ bounded read/error self-checks. `vfs_boot_demo()` reads `/hello.txt`,
 bytes/pattern, prints `VFS: PASS` or failure details to COM1, and stores lines
 for the on-screen panel.
 
+## Verified Results
+
+Measured in QEMU 10.2.1 with the automated QMP matrix (`tools/qmp_gui.py`) at
+1280x800x32 (pitch 5120, shadow backbuffer 4,096,000 bytes / 1,000 pages,
+1,024 MiB RAM unless noted):
+
+- **Display and budget:** `GFX: alloc budget=67108864` at 1 GiB RAM,
+  `33538048` at 256 MiB (`-m 256`), and `2097152` (clamped minimum) at
+  `-m 16`. The backbuffer allocates at `0x487000` on BIOS and `0x900000` on
+  OVMF UEFI (`bytes=0x3E8000`); `-m 256` places it at `0x486000`.
+- **Allocation baseline:** `[gfx] alloc op=baseline current=11530240
+  pages=2815 peak=11530240 allocs=20 fails=0` on both 1 GiB and 256 MiB runs.
+  Opening File Manager and System/Debug Viewer raises live usage to
+  `18538496` bytes; resizing/maximizing peaks at `20332544` bytes during the
+  soak. Closing both apps returns exactly to the boot baseline (`current=
+  11530240`) with zero allocation failures.
+- **Budget refusal:** at `-m 16` boot logs
+  `[gfx] backbuffer allocation failed width=1280 height=800 bytes=4096000 budget=2097152; GUI disabled`
+  and `[gfx] alloc op=backbuffer-failed current=0 pages=0 peak=0 allocs=0 fails=1`,
+  then completes `VFS: PASS` and `WM: selftest PASS` without panic.
+- **Frame pacing and idle:** startup steady state logs `fps=60 avg_ms=16
+  max_ms=17`; a solo rapid-drag probe logged `fps=41 avg_ms=24 max_ms=220`
+  (1 px QMP movement steps with host sleeps); scripted/soak runs report lower
+  average FPS because the harness sleeps between generated events. With an
+  idle desktop and no damage, the compositor logs no `[gui] frame=` presents
+  (`count-same` passes).
+- **Regression matrix:** `final-smoke` passes on BIOS, xHCI (`[xHCI] ctrls=1
+  active=1 rdy=2 kbd=1 mse=1`, `[input] source=XHCI`), and OVMF UEFI;
+  `final_file_manager` passes on FAT12, FAT16, and FAT32; `low_memory.qmp`
+  passes at `-m 256`; `budget_refusal.qmp` passes at `-m 16`. The 5-minute
+  mixed soak (`soak_5m.qmp`) passes on BIOS/FAT32 in 343.48 s (~5.7 min) and
+  OVMF UEFI/FAT32 in 346.77 s (~5.8 min) with no faults, allocation failures,
+  or cursor trails; both preserve the boot allocation baseline
+  (`current=11530240`, peak `20332544`) and present zero frames while idle.
+  See [README.md](../README.md#verified-results) for the summary table.
+
 ## Scope and Limitations
 
 - **Secure Boot:** the dual-boot ISO builds the signed shim and MOK-signed GRUB
@@ -160,9 +245,12 @@ for the on-screen panel.
   `WARNING: Unhandled interrupt 0x0000002E` (IRQ14, legacy ATA primary). ATA PIO
   is polled and bounded and IRQ14 has no handler, so the warning is harmless and
   never an IRQ storm; non-ATA, UEFI, and soak logs are clean.
+- **QMP input timing:** QEMU's 16-byte PS/2 queue drops large single relative
+  mouse moves; scripts split moves into short chunks with sleeps before clicks
+  and drags (see [building.md](building.md)).
 - **Deferred:** real-hardware B450 re-tests and legacy/CSM boot, 30-minute QEMU
   and hardware soaks, physical reboot/hotplug cycles, AHCI/USB-MSC real-hardware
   storage, ISO9660/ATAPI, FAT writes, ring-3 process runtime/per-process page
-  tables/ELF loader, higher-half kernel, real graphics-server IPC wiring,
+  tables/ELF loader, higher-half kernel, a userspace graphics service/protocol,
   scheduler context switching beyond the current scaffold, and network
   initialization. See [building.md](building.md) for build/run caveats.

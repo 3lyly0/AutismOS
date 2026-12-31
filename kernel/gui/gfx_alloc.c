@@ -104,3 +104,39 @@ void gfx_alloc_get_stats(gfx_alloc_stats_t* out) {
     out->fail_count = g_alloc.fail_count;
     out->page_count = g_alloc.page_count;
 }
+
+static void alloc_log_u64(uint64 value) {
+    char rev[24];
+    char out[25];
+    uint32 n = 0;
+    if (value == 0) {
+        debug_print("0");
+        return;
+    }
+    while (value != 0 && n < sizeof(rev)) {
+        rev[n++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    }
+    for (uint32 i = 0; i < n; i++) {
+        out[i] = rev[n - 1u - i];
+    }
+    out[n] = '\0';
+    debug_print(out);
+}
+
+/* Emit one parseable accounting line for lifecycle and leak verification. */
+void gfx_alloc_log(const char* op) {
+    debug_print("[gfx] alloc op=");
+    debug_print(op ? op : "state");
+    debug_print(" current=");
+    alloc_log_u64(g_alloc.current);
+    debug_print(" pages=");
+    alloc_log_u64(g_alloc.page_count);
+    debug_print(" peak=");
+    alloc_log_u64(g_alloc.peak);
+    debug_print(" allocs=");
+    alloc_log_u64(g_alloc.alloc_count);
+    debug_print(" fails=");
+    alloc_log_u64(g_alloc.fail_count);
+    debug_print("\n");
+}

@@ -43,10 +43,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/input.o\
 		$(BUILD)/rtl8139.o $(BUILD)/ethernet.o $(BUILD)/arp.o $(BUILD)/ip.o $(BUILD)/icmp.o $(BUILD)/tcp.o\
 		$(BUILD)/syscall_c.o $(BUILD)/usermode.o $(BUILD)/ux.o $(BUILD)/desktop.o $(BUILD)/kernel.o\
-		$(BUILD)/video.o $(BUILD)/graphics.o $(BUILD)/ui.o $(BUILD)/boot_animation.o $(BUILD)/ata.o $(BUILD)/sound.o $(BUILD)/timer.o\
-		$(BUILD)/gfx_server.o $(BUILD)/libgfx.o \
+		$(BUILD)/video.o $(BUILD)/graphics.o $(BUILD)/boot_animation.o $(BUILD)/ata.o $(BUILD)/sound.o $(BUILD)/timer.o\
 		$(BUILD)/usb_xhci.o \
-		$(BUILD)/widget.o $(BUILD)/theme.o \
 		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o \
 		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o \
 		$(BUILD)/gfx_alloc.o $(BUILD)/gfx_display.o $(BUILD)/gfx_scene.o \
@@ -111,7 +109,7 @@ $(BUILD)/user_program_asm.o : $(ASM)/user_program.asm
 $(BUILD)/kernel.o : $(KERNEL)/core/kernel.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/kernel.c -o $(BUILD)/kernel.o
 
-# Phase 5 GUI foundation
+# GUI core
 $(BUILD)/gfx_surface.o : $(KERNEL)/gui/gfx_surface.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_surface.c -o $(BUILD)/gfx_surface.o
 
@@ -257,17 +255,8 @@ $(BUILD)/video.o : $(DRIVERS)/video/video.c
 $(BUILD)/graphics.o : $(DRIVERS)/video/graphics.c
 	$(CC) $(CC_FLAGS) -c $(DRIVERS)/video/graphics.c -o $(BUILD)/graphics.o
 
-$(BUILD)/ui.o : $(DRIVERS)/video/ui.c
-	$(CC) $(CC_FLAGS) -c $(DRIVERS)/video/ui.c -o $(BUILD)/ui.o
-
 $(BUILD)/boot_animation.o : $(DRIVERS)/video/boot_animation.c
 	$(CC) $(CC_FLAGS) -c $(DRIVERS)/video/boot_animation.c -o $(BUILD)/boot_animation.o
-
-$(BUILD)/widget.o : $(DRIVERS)/video/widget.c
-	$(CC) $(CC_FLAGS) -c $(DRIVERS)/video/widget.c -o $(BUILD)/widget.o
-
-$(BUILD)/theme.o : $(DRIVERS)/video/theme.c
-	$(CC) $(CC_FLAGS) -c $(DRIVERS)/video/theme.c -o $(BUILD)/theme.o
 
 # Storage drivers
 $(BUILD)/ata.o : $(DRIVERS)/storage/ata.c
@@ -323,14 +312,7 @@ $(BUILD)/usb_xhci.o : $(DRIVERS)/usb/xhci.c
 $(BUILD)/string.o : $(LIB)/string.c
 	$(CC) $(CC_FLAGS) -c $(LIB)/string.c -o $(BUILD)/string.o
 
-$(BUILD)/libgfx.o : $(LIB)/libgfx.c
-	$(CC) $(CC_FLAGS) -c $(LIB)/libgfx.c -o $(BUILD)/libgfx.o
-
-# Graphics server
-$(BUILD)/gfx_server.o : $(KERNEL)/graphics/gfx_server.c
-	$(CC) $(CC_FLAGS) -c $(KERNEL)/graphics/gfx_server.c -o $(BUILD)/gfx_server.o
-
-# Standalone 64-bit long-mode boot probe (Step 1.2)
+# Standalone 64-bit long-mode boot probe
 PROBE64_BIN = $(BUILD)/probe64.bin
 PROBE64_ISO = $(BUILD)/probe64.iso
 PROBE64_ISODIR = $(BUILD)/probe64_isodir
