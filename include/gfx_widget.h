@@ -111,6 +111,7 @@ typedef struct gfx_event {
 #define GFX_EVENT_TIMER         9u
 #define GFX_EVENT_RESIZE        10u
 #define GFX_EVENT_CLOSE         11u
+#define GFX_EVENT_POINTER_DOUBLE_CLICK 12u
 
 /* Abstract key codes (decoupled from PS/2/xHCI scan codes). */
 typedef enum {

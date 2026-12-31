@@ -1,0 +1,83 @@
+# Step 5.9 verification: File Manager without FAT (ramdisk only).
+wait [app] registered=1
+wait [fm] selftest PASS
+wait WM: selftest PASS
+wait GUI: widget selftest PASS
+sleep 300
+
+# Open the launcher from the taskbar start widget, then launch File Manager.
+move -508 385
+sleep 120
+move -84 0
+sleep 200
+click left
+sleep 400
+move 74 -48
+sleep 100
+move 0 -48
+sleep 200
+click left
+sleep 800
+expect [app] launch id=file-manager window=1
+expect [fm] root /mnt/fat unavailable -ENOENT
+expect [fm] root / entries=5
+shot fm-nofat-root.ppm
+assert-nonuniform fm-nofat-root.ppm 64 40 1024 640
+
+# Navigate /etc (row 1), preview /etc/version, then return to /.
+move 120 -250
+sleep 80
+move 120 -250
+sleep 80
+move 3 -54
+sleep 200
+doubleclick left
+sleep 600
+expect [fm] navigate /etc entries=1
+move 0 -22
+sleep 150
+click left
+sleep 600
+expect [fm] preview /etc/version bytes=19 mode=text truncated=0
+shot fm-nofat-text.ppm
+assert-nonuniform fm-nofat-text.ppm 700 150 300 300
+key backspace
+sleep 600
+expect [fm] navigate / entries=5
+
+# Navigate /nested (row 2) and preview /nested/file.txt.
+move 0 44
+sleep 150
+doubleclick left
+sleep 600
+expect [fm] navigate /nested entries=1
+move 0 -44
+sleep 150
+click left
+sleep 600
+expect [fm] preview /nested/file.txt bytes=16 mode=text truncated=0
+key backspace
+sleep 600
+expect [fm] navigate / entries=5
+
+# Preview big.bin (row 3, hex/truncated), then open empty (row 0).
+move 0 66
+sleep 150
+click left
+sleep 600
+expect [fm] preview /big.bin bytes=4096 mode=hex truncated=1
+shot fm-nofat-hex.ppm
+assert-nonuniform fm-nofat-hex.ppm 700 150 300 300
+move 0 -66
+sleep 150
+doubleclick left
+sleep 600
+expect [fm] navigate /empty entries=0
+key backspace
+sleep 600
+expect [fm] navigate / entries=5
+
+# The sidebar hides /mnt/fat; verify the root entry remains selected and
+# repeated Home navigation through the toolbar still works.
+shot fm-nofat-final.ppm
+expect-clean

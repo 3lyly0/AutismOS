@@ -29,6 +29,8 @@
 #include "gfx_widget.h"
 #include "gfx_pointer.h"
 #include "wm.h"
+#include "app.h"
+#include "file_manager.h"
 #include "ux.h"
 #include "desktop.h"
 #include "mouse.h"
@@ -329,6 +331,14 @@ void kmain(uint64_t magic, void* boot_info) {
     
     // Initialize theme system
     gfx_theme_init();
+
+    /* In-kernel app registry (File Manager) and path-logic selftest. */
+    if (app_registry_init() != 0) {
+        kernel_panic("App registry init failed");
+    }
+    if (file_manager_selftest() != 0) {
+        kernel_panic("File Manager selftest failed");
+    }
 
     /* Retained-surface window manager selftest (offscreen; logs PASS). */
     if (wm_selftest() != 0) {

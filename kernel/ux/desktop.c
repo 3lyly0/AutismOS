@@ -13,6 +13,7 @@
 #include "gfx_pointer.h"
 #include "ux.h"
 #include "xhci.h"
+#include "app.h"
 
 /*
  * Desktop Shell - AutismOS
@@ -57,6 +58,7 @@
 #define ID_MENU_STATUS         41u
 #define ID_MENU_MODE           42u
 #define ID_MENU_HINT           43u
+#define ID_MENU_APP_BASE       44u
 #define ID_VFS_PANEL           60u
 #define ID_VFS_LABEL_BASE      61u
 #define ID_PAUSE_LABEL         80u
@@ -121,6 +123,7 @@ static struct {
     gfx_damage_t menu_damage;
     uint32 menu_node;
     gfx_panel_t menu_panel;
+    gfx_button_t menu_apps[APP_MAX];
     gfx_label_t menu_status;
     gfx_label_t menu_mode;
     gfx_label_t menu_hint;
@@ -189,6 +192,8 @@ static void native_cursor_build(void);
 static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data);
 static void native_pointer_dispatch(const gfx_pointer_event_t* event,
                                     void* user_data);
+static uint32 native_target_make(uint32 kind, uint32 value);
+static gfx_widget_t* native_widget_resolve_target(gfx_widget_t* w);
 
 // ============================================================================
 // Helper Functions
@@ -287,6 +292,10 @@ static void native_recompute_layout(void) {
     if (L->taskbar_button_spacing == 0) L->taskbar_button_spacing = 6u;
     if (L->menu_item_height == 0) L->menu_item_height = L->list_row_height;
     if (L->menu_item_height == 0) L->menu_item_height = 22u;
+    uint32 app_rows = app_count();
+    if (app_rows > APP_MAX) app_rows = APP_MAX;
+    L->start_menu_h = L->titlebar_height + L->padding_small * 2u +
+                      (app_rows + 3u) * L->menu_item_height;
 
     g_chrome.titlebar_height = L->titlebar_height ? L->titlebar_height : 24u;
     g_chrome.border_thickness = L->border ? L->border : 1u;
@@ -355,6 +364,22 @@ static void native_taskbar_start_activate(gfx_widget_t* widget, void* user_data)
     (void)widget;
     (void)user_data;
     desktop_toggle_launcher();
+}
+
+static void native_menu_app_activate(gfx_widget_t* widget, void* user_data) {
+    (void)user_data;
+    if (!widget || widget->id < ID_MENU_APP_BASE) return;
+    uint32 idx = widget->id - ID_MENU_APP_BASE;
+    if (idx >= app_count()) return;
+    if (g_desktop.start_menu_open) {
+        g_desktop.start_menu_open = 0;
+        desktop_mark_taskbar_dirty();
+    }
+    wm_window_t* w = app_launch(idx);
+    if (w) {
+        desktop_mark_taskbar_dirty();
+        desktop_set_dirty();
+    }
 }
 
 static void native_taskbar_window_activate(gfx_widget_t* widget, void* user_data) {
@@ -485,6 +510,26 @@ static void native_layout_menu_tree(void) {
     uint32 title_h = L->titlebar_height ? L->titlebar_height : 24u;
     uint32 cw = mw > pad_x * 2u ? mw - pad_x * 2u : 0u;
     uint32 y = title_h + pad_y;
+    uint32 apps = app_count();
+    if (apps > APP_MAX) apps = APP_MAX;
+    for (uint32 i = 0; i < APP_MAX; i++) {
+        gfx_button_t* btn = &g_native.menu_apps[i];
+        const app_t* app = i < apps ? app_at(i) : NULL;
+        if (app) {
+            gfx_button_set_text(btn, app->name);
+            gfx_widget_set_bounds(&btn->base,
+                                  gfx_rect_make((sint32)pad_x, (sint32)y,
+                                                cw, row_h));
+            gfx_widget_set_visible(&btn->base, 1u);
+            gfx_widget_set_state_flag(&btn->base,
+                                      GFX_WIDGET_STATE_SELECTED, 0u);
+            y += row_h;
+        } else {
+            gfx_button_set_text(btn, "");
+            gfx_widget_set_bounds(&btn->base, gfx_rect_make(0, 0, 0, 0));
+            gfx_widget_set_visible(&btn->base, 0u);
+        }
+    }
     gfx_widget_set_bounds(&g_native.menu_status.base,
                           gfx_rect_make((sint32)pad_x, (sint32)y, cw, row_h));
     y += row_h;
@@ -610,6 +655,22 @@ static void native_init_widgets(void) {
     g_native.menu_panel.fill = 1;
     g_native.menu_panel.border = 1;
     g_native.menu_panel.titlebar = 1;
+    {
+        uint32 apps = app_count();
+        if (apps > APP_MAX) apps = APP_MAX;
+        for (uint32 i = 0; i < APP_MAX; i++) {
+            const app_t* app = i < apps ? app_at(i) : NULL;
+            gfx_button_init(&g_native.menu_apps[i],
+                            ID_MENU_APP_BASE + i,
+                            app ? app->name : "",
+                            native_menu_app_activate, NULL);
+            if (!app) {
+                gfx_widget_set_visible(&g_native.menu_apps[i].base, 0u);
+            }
+            (void)gfx_widget_add_child(&g_native.menu_panel.base,
+                                       &g_native.menu_apps[i].base);
+        }
+    }
     gfx_label_init(&g_native.menu_status, ID_MENU_STATUS,
                    "Status: Online", GFX_TEXT_ROLE_TEXT);
     gfx_label_init(&g_native.menu_mode, ID_MENU_MODE,
@@ -932,16 +993,21 @@ static int native_dispatch_taskbar_event(uint32 type, sint32 sx, sint32 sy,
     return handled;
 }
 
+static void native_menu_origin(sint32* mx, sint32* my) {
+    uint32 sh = desktop_screen_height();
+    sint32 margin = native_display_margin();
+    sint32 y = (sint32)sh - (sint32)desktop_taskbar_height() -
+               (sint32)g_native.menu.height;
+    if (y < 0) y = 0;
+    if (mx) *mx = margin;
+    if (my) *my = y;
+}
+
 static int native_dispatch_menu_event(uint32 type, sint32 sx, sint32 sy,
                                       uint32 buttons, sint32 wheel) {
     if (!g_native.menu_visible) return 0;
-    uint32 sw = desktop_screen_width();
-    uint32 sh = desktop_screen_height();
-    sint32 margin = native_display_margin();
-    sint32 my = (sint32)sh - (sint32)desktop_taskbar_height() -
-                (sint32)g_native.menu.height;
-    if (my < 0) my = 0;
-    (void)sw;
+    sint32 margin = 0, my = 0;
+    native_menu_origin(&margin, &my);
     gfx_event_t ev;
     gfx_event_init_pointer(&ev, type, sx - margin, sy - my, buttons, wheel);
     gfx_widget_t* old_hover = g_native.menu_tree.hovered;
@@ -950,6 +1016,23 @@ static int native_dispatch_menu_event(uint32 type, sint32 sx, sint32 sy,
         g_native.menu_dirty = 1;
     }
     return handled;
+}
+
+static uint32 native_menu_target_at(sint32 x, sint32 y) {
+    if (!g_desktop.start_menu_open) return 0;
+    sint32 mx = 0, my = 0;
+    native_menu_origin(&mx, &my);
+    if (!point_in_rect(x, y, mx, my, (sint32)g_native.menu.width,
+                       (sint32)g_native.menu.height)) {
+        return 0;
+    }
+    gfx_widget_t* hit = gfx_widget_find_at(g_native.menu_tree.root,
+                                           x - mx, y - my);
+    gfx_widget_t* target = native_widget_resolve_target(hit);
+    if (target && (target->focusable || target->on_activate)) {
+        return native_target_make(PTR_TARGET_MENU_WIDGET, target->id);
+    }
+    return native_target_make(PTR_TARGET_MENU_MODAL, 1u);
 }
 
 static int native_start_button_contains(sint32 sx, sint32 sy) {
@@ -1011,6 +1094,8 @@ static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data) {
             return start ? start : native_target_make(PTR_TARGET_TASKBAR_WIDGET,
                                                       ID_TASKBAR_START);
         }
+        uint32 menu_target = native_menu_target_at(x, y);
+        if (menu_target) return menu_target;
         return native_target_make(PTR_TARGET_MENU_MODAL, 1u);
     }
 
@@ -1230,8 +1315,9 @@ static void native_pointer_dispatch(const gfx_pointer_event_t* event,
             native_pointer_cancel_event(event);
             break;
         case GFX_POINTER_EV_DOUBLE_CLICK: {
-            if (native_target_kind(event->target) ==
-                PTR_TARGET_WINDOW_TITLEBAR) {
+            uint32 kind = native_target_kind(event->target);
+            if (kind == PTR_TARGET_WINDOW_TITLEBAR ||
+                kind == PTR_TARGET_WINDOW_CLIENT) {
                 wm_pointer_double_click(native_target_value(event->target),
                                         event->x, event->y);
                 desktop_set_dirty();

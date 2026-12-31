@@ -4,6 +4,7 @@
 #include "string.h"
 #include "video.h"
 #include "gfx_alloc.h"
+#include "keyboard.h"
 
 /*
  * Phase 5.8 window manager implementation.
@@ -710,11 +711,16 @@ static void wm_client_pointer(wm_window_t* w, uint32 type, sint32 sx,
 static uint32 wm_keycode_from_char(char key) {
     switch (key) {
         case 27: return GFX_KEY_ESCAPE;
-        case '\t': return GFX_KEY_TAB;
+        case '\t':
+        case KB_KEY_TAB: return GFX_KEY_TAB;
         case '\n':
         case '\r': return GFX_KEY_ENTER;
         case '\b': return GFX_KEY_BACKSPACE;
         case ' ': return GFX_KEY_SPACE;
+        case KB_KEY_UP: return GFX_KEY_UP;
+        case KB_KEY_DOWN: return GFX_KEY_DOWN;
+        case KB_KEY_LEFT: return GFX_KEY_LEFT;
+        case KB_KEY_RIGHT: return GFX_KEY_RIGHT;
         default: return GFX_KEY_NONE;
     }
 }
@@ -1673,6 +1679,9 @@ void wm_pointer_double_click(uint32 id, sint32 x, sint32 y) {
     wm_hit_region_t hit = wm_hit_test_window(w, x, y);
     if (hit == WM_HIT_TITLEBAR) {
         (void)wm_toggle_maximize(w);
+    } else if (hit == WM_HIT_CLIENT) {
+        wm_client_pointer(w, GFX_EVENT_POINTER_DOUBLE_CLICK, x, y,
+                          GFX_POINTER_BUTTON_LEFT, 0, 0);
     }
 }
 

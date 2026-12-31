@@ -1,0 +1,174 @@
+# Step 5.9 verification: File Manager on real VFS mounts (ramdisk + FAT32).
+wait [app] registered=1
+wait [fm] selftest PASS
+wait WM: selftest PASS
+wait GUI: widget selftest PASS
+sleep 300
+
+# Open the launcher from the taskbar start widget, then launch File Manager.
+move -508 385
+sleep 120
+move -84 0
+sleep 200
+click left
+sleep 400
+move 74 -48
+sleep 100
+move 0 -48
+sleep 200
+click left
+sleep 800
+expect [app] launch id=file-manager window=1
+expect [fm] root / entries=5
+expect-count 0 [fm] root /mnt/fat unavailable
+shot fm-root.ppm
+assert-nonuniform fm-root.ppm 64 40 1024 640
+
+# Navigate /etc (row 1) and preview /etc/version (row 0, text).
+move 120 -250
+sleep 80
+move 120 -250
+sleep 80
+move 3 -54
+sleep 200
+doubleclick left
+sleep 600
+expect [fm] navigate /etc entries=1
+shot fm-etc.ppm
+move 0 -22
+sleep 150
+click left
+sleep 600
+expect [fm] preview /etc/version bytes=19 mode=text truncated=0
+shot fm-preview-text.ppm
+assert-nonuniform fm-preview-text.ppm 700 150 300 300
+
+# Back to /, navigate /nested (row 2), preview /nested/file.txt.
+key backspace
+sleep 600
+expect [fm] navigate / entries=5
+move 0 44
+sleep 150
+doubleclick left
+sleep 600
+expect [fm] navigate /nested entries=1
+move 0 -44
+sleep 150
+click left
+sleep 600
+expect [fm] preview /nested/file.txt bytes=16 mode=text truncated=0
+shot fm-preview-nested.ppm
+
+# Back to /, preview hello.txt (row 4) and big.bin (row 3, hex/truncated).
+key backspace
+sleep 600
+expect [fm] navigate / entries=5
+move 0 88
+sleep 150
+click left
+sleep 600
+expect [fm] preview /hello.txt bytes=24 mode=text truncated=0
+shot fm-preview-hello.ppm
+move 0 -22
+sleep 150
+click left
+sleep 600
+expect [fm] preview /big.bin bytes=4096 mode=hex truncated=1
+shot fm-preview-hex.ppm
+assert-nonuniform fm-preview-hex.ppm 700 150 300 300
+assert-region-differs fm-preview-hello.ppm fm-preview-hex.ppm 700 150 300 300
+
+# Enter the empty directory (row 0) and verify the empty state.
+move 0 -66
+sleep 150
+doubleclick left
+sleep 600
+expect [fm] navigate /empty entries=0
+shot fm-empty.ppm
+key backspace
+sleep 600
+expect [fm] navigate / entries=5
+
+# Switch to the FAT32 mount from the sidebar (second root button).
+move -115 42
+sleep 100
+move -100 0
+sleep 200
+click left
+sleep 700
+expect [fm] navigate /mnt/fat entries=4
+shot fm-fat-root.ppm
+assert-nonuniform fm-fat-root.ppm 64 40 1024 640
+
+# Open /mnt/fat/etc (row 1) and preview hello.txt in text mode.
+move 115 -20
+sleep 80
+move 100 0
+sleep 150
+doubleclick left
+sleep 600
+expect [fm] navigate /mnt/fat/etc entries=1
+move 0 -22
+sleep 150
+click left
+sleep 600
+expect [fm] preview /mnt/fat/etc/hello.txt bytes=24 mode=text truncated=0
+shot fm-fat-preview-text.ppm
+assert-nonuniform fm-fat-preview-text.ppm 700 150 300 300
+
+# Back to /mnt/fat via the sidebar, preview big.bin in hex mode.
+move -115 42
+sleep 100
+move -100 0
+sleep 200
+click left
+sleep 600
+expect [fm] navigate /mnt/fat entries=4
+move 115 24
+sleep 80
+move 100 0
+sleep 150
+click left
+sleep 600
+expect [fm] preview /mnt/fat/big.bin bytes=4096 mode=hex truncated=1
+shot fm-fat-preview-hex.ppm
+assert-nonuniform fm-fat-preview-hex.ppm 700 150 300 300
+
+# Toggle preview Mode to text and confirm the mode marker and repaint.
+move 300 -96
+sleep 80
+move 300 0
+sleep 80
+move 68 0
+sleep 200
+click left
+sleep 600
+expect [fm] preview /mnt/fat/big.bin bytes=4096 mode=text truncated=1
+shot fm-fat-preview-big-text.ppm
+assert-region-differs fm-fat-preview-hex.ppm fm-fat-preview-big-text.ppm 700 150 300 300
+
+# Resize the window from the bottom-right grip; list/preview relayout.
+move 47 200
+sleep 80
+move 0 200
+sleep 80
+move 0 189
+sleep 200
+drag left -120 -80 8
+sleep 600
+expect [wm] drag-start id=1 region=resize
+expect [wm] resize id=1 w=904 h=560
+expect [wm] drag-end id=1
+shot fm-resized.ppm
+assert-nonuniform fm-resized.ppm 64 40 904 560
+
+# Close the window through its titlebar close control; clean lifecycle.
+move -3 -270
+sleep 80
+move 0 -270
+sleep 150
+click left
+sleep 600
+expect [wm] close id=1
+expect [fm] close
+expect-clean
