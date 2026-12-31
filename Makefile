@@ -51,7 +51,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o \
 		$(BUILD)/gfx_alloc.o $(BUILD)/gfx_display.o $(BUILD)/gfx_scene.o \
 		$(BUILD)/gfx_compositor.o $(BUILD)/gfx_frame.o \
-		$(BUILD)/gfx_theme.o $(BUILD)/gfx_widget.o $(BUILD)/gfx_event.o
+		$(BUILD)/gfx_theme.o $(BUILD)/gfx_widget.o $(BUILD)/gfx_event.o \
+		$(BUILD)/gfx_pointer.o $(BUILD)/gfx_cursor.o
 
 
 .PHONY: all clean probe64
@@ -145,6 +146,12 @@ $(BUILD)/gfx_widget.o : $(KERNEL)/gui/gfx_widget.c
 
 $(BUILD)/gfx_event.o : $(KERNEL)/gui/gfx_event.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_event.c -o $(BUILD)/gfx_event.o
+
+$(BUILD)/gfx_pointer.o : $(KERNEL)/gui/gfx_pointer.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_pointer.c -o $(BUILD)/gfx_pointer.o
+
+$(BUILD)/gfx_cursor.o : $(KERNEL)/gui/gfx_cursor.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_cursor.c -o $(BUILD)/gfx_cursor.o
 
 $(BUILD)/memory.o : $(KERNEL)/core/memory.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/memory.c -o $(BUILD)/memory.o

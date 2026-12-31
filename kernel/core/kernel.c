@@ -27,6 +27,7 @@
 #include "input_manager.h"
 #include "gfx_theme.h"
 #include "gfx_widget.h"
+#include "gfx_pointer.h"
 #include "ux.h"
 #include "desktop.h"
 #include "mouse.h"
@@ -349,6 +350,11 @@ void kmain(uint64_t magic, void* boot_info) {
     /* Retained widget/event toolkit selftest (offscreen; logs PASS). */
     if (gfx_widget_selftest() != 0) {
         kernel_panic("GUI widget selftest failed");
+    }
+
+    /* Pointer state machine + compositor cursor overlay selftest. */
+    if (gfx_pointer_selftest() != 0) {
+        kernel_panic("GUI pointer selftest failed");
     }
 
     asm volatile("sti");

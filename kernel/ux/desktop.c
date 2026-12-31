@@ -10,6 +10,7 @@
 #include "gfx_widget.h"
 #include "gfx_compositor.h"
 #include "gfx_display.h"
+#include "gfx_pointer.h"
 #include "ux.h"
 #include "xhci.h"
 
@@ -27,8 +28,24 @@
 #define NATIVE_WIN_BASE_INDEX 3u
 #define VFS_OVERLAY_MAX_LINES 6u
 #define VFS_OVERLAY_MIN_W 120u
-#define CURSOR_W 12u
-#define CURSOR_H 19u
+
+/* Semantic pointer targets are encoded as (kind << 24) | value so the
+ * pointer state machine can log/hold a stable target while the desktop maps
+ * it back to widget trees, window chrome, or client areas. */
+#define PTR_TARGET_KIND_SHIFT 24u
+#define PTR_TARGET_KIND_MASK  0xFF000000u
+#define PTR_TARGET_VALUE_MASK 0x00FFFFFFu
+
+#define PTR_TARGET_NONE             0u
+#define PTR_TARGET_WALLPAPER        1u
+#define PTR_TARGET_TASKBAR_WIDGET   2u
+#define PTR_TARGET_MENU_WIDGET      3u
+#define PTR_TARGET_MENU_MODAL       4u
+#define PTR_TARGET_WINDOW_CLIENT    5u
+#define PTR_TARGET_WINDOW_TITLEBAR  6u
+#define PTR_TARGET_WINDOW_CLOSE     7u
+#define PTR_TARGET_WINDOW_MAXIMIZE  8u
+#define PTR_TARGET_WINDOW_RESIZE    9u
 
 #define ID_WALLPAPER_PANEL     1u
 #define ID_WALLPAPER_TITLE     2u
@@ -94,16 +111,12 @@ static struct {
     uint8 menu_dirty;
     uint8 vfs_dirty;
     uint8 pause_dirty;
-    uint8 cursor_dirty;
     uint8 menu_visible;
     uint8 usb_initialized;
     uint32 usb_version;
     uint32 pause_generation;
-    uint8 taskbar_pointer_active;
-    int cursor_x;
-    int cursor_y;
-    uint8 cursor_position_valid;
     uint32 taskbar_button_ids[MAX_WINDOWS];
+    gfx_cursor_sprite_t cursor_sprite;
 
     gfx_surface_t wallpaper;
     gfx_damage_t wallpaper_damage;
@@ -149,10 +162,6 @@ static struct {
     gfx_label_t pause_widget;
     gfx_widget_tree_t pause_tree;
 
-    gfx_surface_t cursor;
-    gfx_damage_t cursor_damage;
-    uint32 cursor_node;
-
     native_window_res_t windows[MAX_WINDOWS];
 } g_native;
 
@@ -184,6 +193,7 @@ static int native_shell_init(void);
 static void native_shell_fail(void);
 static void native_sync_windows(gfx_scene_t* scene);
 static void desktop_native_reconcile(void);
+static sint32 native_display_margin(void);
 static void native_recompute_layout(void);
 static void native_init_widgets(void);
 static void native_layout_all_widgets(void);
@@ -193,9 +203,12 @@ static void native_draw_taskbar_surface(void);
 static void native_draw_menu_surface(void);
 static void native_draw_vfs_surface(void);
 static void native_draw_usb_overlay_surface(void);
-static void native_draw_cursor_surface(void);
 static void native_draw_pause_label_surface(void);
 static void native_draw_window_surface(native_window_res_t* res, window_t* w);
+static void native_cursor_build(void);
+static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data);
+static void native_pointer_dispatch(const gfx_pointer_event_t* event,
+                                    void* user_data);
 
 // ============================================================================
 // Helper Functions
@@ -811,64 +824,17 @@ static void native_draw_usb_overlay_surface(void) {
     }
 }
 
-static const char* const g_cursor_pattern[CURSOR_H] = {
-    "X...........",
-    "XX..........",
-    "X.X.........",
-    "X..X........",
-    "X...X.......",
-    "X....X......",
-    "X.....X.....",
-    "X......X....",
-    "X.......X...",
-    "X........X..",
-    "X.........X.",
-    "X..........X",
-    "X......XXXXX",
-    "X...X..X....",
-    "X..XX..X....",
-    "X.X.X..X....",
-    "XX..X..X....",
-    "X....X..X...",
-    ".....X..X..."
-};
-
-static void native_draw_cursor_surface(void) {
-    gfx_surface_t* s = &g_native.cursor;
-    if (!s->pixels) return;
-    native_clear_transparent(s);
+static void native_cursor_build(void) {
     const gfx_theme_t* theme = gfx_theme_get();
-    gfx_color_t solid = theme->colors.cursor;
+    gfx_color_t solid = theme ? theme->colors.cursor : GFX_RGB(255, 255, 255);
     uint32 brightness = (uint32)GFX_RED(solid) + GFX_GREEN(solid) + GFX_BLUE(solid);
-    gfx_color_t outline = brightness > 384u ? GFX_RGB(0, 0, 0) : GFX_RGB(255, 255, 255);
-    for (uint32 y = 0; y < CURSOR_H; y++) {
-        for (uint32 x = 0; x < CURSOR_W; x++) {
-            if (g_cursor_pattern[y][x] == 'X') {
-                s->pixels[y * s->stride + x] = solid;
-                continue;
-            }
-            int edge = 0;
-            for (int dy = -1; dy <= 1 && !edge; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    if (dy == 0 && dx == 0) continue;
-                    sint32 nx = (sint32)x + dx;
-                    sint32 ny = (sint32)y + dy;
-                    if (nx < 0 || ny < 0 ||
-                        nx >= (sint32)CURSOR_W || ny >= (sint32)CURSOR_H) {
-                        continue;
-                    }
-                    if (g_cursor_pattern[ny][nx] == 'X') {
-                        edge = 1;
-                        break;
-                    }
-                }
-            }
-            if (edge) {
-                s->pixels[y * s->stride + x] = outline;
-            }
-        }
+    gfx_color_t outline = brightness > 384u ? GFX_RGB(0, 0, 0)
+                                            : GFX_RGB(255, 255, 255);
+    uint32 scale = g_native.layout.ui_scale >= 2u ? 2u : 1u;
+    gfx_cursor_build(&g_native.cursor_sprite, solid, outline, scale);
+    if (g_native.cursor_sprite.valid) {
+        (void)gfx_cursor_set_hotspot(&g_native.cursor_sprite, 0, 0);
     }
-    gfx_surface_mark_all_dirty(s);
 }
 
 static void native_draw_pause_label_surface(void) {
@@ -1088,14 +1054,34 @@ static void desktop_handle_key_impl(char key) {
 }
 
 static int native_dispatch_taskbar_event(uint32 type, sint32 sx, sint32 sy,
-                                         uint32 buttons) {
+                                         uint32 buttons, sint32 wheel) {
     gfx_event_t ev;
     sint32 ty = (sint32)(desktop_screen_height() - desktop_taskbar_height());
-    gfx_event_init_pointer(&ev, type, sx, sy - ty, buttons, 0);
+    gfx_event_init_pointer(&ev, type, sx, sy - ty, buttons, wheel);
     gfx_widget_t* old_hover = g_native.taskbar_tree.hovered;
     int handled = gfx_widget_tree_dispatch(&g_native.taskbar_tree, &ev);
     if (handled || old_hover != g_native.taskbar_tree.hovered) {
         g_native.taskbar_dirty = 1;
+    }
+    return handled;
+}
+
+static int native_dispatch_menu_event(uint32 type, sint32 sx, sint32 sy,
+                                      uint32 buttons, sint32 wheel) {
+    if (!g_native.menu_visible) return 0;
+    uint32 sw = desktop_screen_width();
+    uint32 sh = desktop_screen_height();
+    sint32 margin = native_display_margin();
+    sint32 my = (sint32)sh - (sint32)desktop_taskbar_height() -
+                (sint32)g_native.menu.height;
+    if (my < 0) my = 0;
+    (void)sw;
+    gfx_event_t ev;
+    gfx_event_init_pointer(&ev, type, sx - margin, sy - my, buttons, wheel);
+    gfx_widget_t* old_hover = g_native.menu_tree.hovered;
+    int handled = gfx_widget_tree_dispatch(&g_native.menu_tree, &ev);
+    if (handled || old_hover != g_native.menu_tree.hovered) {
+        g_native.menu_dirty = 1;
     }
     return handled;
 }
@@ -1121,6 +1107,85 @@ static int native_start_button_contains(sint32 sx, sint32 sy) {
     sint32 ty = (sint32)(desktop_screen_height() - desktop_taskbar_height());
     return point_in_rect(sx, sy, r.x, r.y + ty,
                          (sint32)r.w, (sint32)r.h);
+}
+
+static uint32 native_target_make(uint32 kind, uint32 value) {
+    if (kind == 0 || value == 0) return 0;
+    return (kind << PTR_TARGET_KIND_SHIFT) | (value & PTR_TARGET_VALUE_MASK);
+}
+
+static uint32 native_target_kind(uint32 target) {
+    return (target & PTR_TARGET_KIND_MASK) >> PTR_TARGET_KIND_SHIFT;
+}
+
+static uint32 native_target_value(uint32 target) {
+    return target & PTR_TARGET_VALUE_MASK;
+}
+
+static gfx_widget_t* native_widget_resolve_target(gfx_widget_t* w) {
+    while (w) {
+        if (w->focusable || w->on_activate || w->on_event ||
+            w->activate_on_release) {
+            return w;
+        }
+        w = w->parent;
+    }
+    return NULL;
+}
+
+static uint32 native_taskbar_target_at(sint32 x, sint32 y) {
+    uint32 sw = desktop_screen_width();
+    uint32 sh = desktop_screen_height();
+    uint32 th = desktop_taskbar_height();
+    sint32 ty = (sint32)(sh - th);
+    if (!point_in_rect(x, y, 0, ty, (sint32)sw, (sint32)th)) {
+        return 0;
+    }
+    gfx_widget_t* hit = gfx_widget_find_at(g_native.taskbar_tree.root,
+                                           x, y - ty);
+    gfx_widget_t* target = native_widget_resolve_target(hit);
+    if (!target) target = g_native.taskbar_tree.root;
+    if (!target) return 0;
+    return native_target_make(PTR_TARGET_TASKBAR_WIDGET, target->id);
+}
+
+static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data) {
+    (void)user_data;
+    if (!g_native.active || ux_is_paused()) {
+        return 0;
+    }
+    if (g_desktop.start_menu_open) {
+        if (native_start_button_contains(x, y)) {
+            uint32 start = native_taskbar_target_at(x, y);
+            return start ? start : native_target_make(PTR_TARGET_TASKBAR_WIDGET,
+                                                      ID_TASKBAR_START);
+        }
+        return native_target_make(PTR_TARGET_MENU_MODAL, 1u);
+    }
+
+    uint32 tb = native_taskbar_target_at(x, y);
+    if (tb) return tb;
+
+    for (sint32 i = (sint32)g_desktop.window_count - 1; i >= 0; i--) {
+        window_t* w = &g_desktop.windows[i];
+        desktop_hit_region_t hit = desktop_hit_test_window(w, x, y);
+        switch (hit) {
+            case DESKTOP_HIT_CLOSE:
+                return native_target_make(PTR_TARGET_WINDOW_CLOSE, w->id);
+            case DESKTOP_HIT_MAXIMIZE:
+                return native_target_make(PTR_TARGET_WINDOW_MAXIMIZE, w->id);
+            case DESKTOP_HIT_TITLEBAR:
+                return native_target_make(PTR_TARGET_WINDOW_TITLEBAR, w->id);
+            case DESKTOP_HIT_RESIZE:
+                return native_target_make(PTR_TARGET_WINDOW_RESIZE, w->id);
+            case DESKTOP_HIT_CLIENT:
+                return native_target_make(PTR_TARGET_WINDOW_CLIENT, w->id);
+            case DESKTOP_HIT_NONE:
+            default:
+                break;
+        }
+    }
+    return native_target_make(PTR_TARGET_WALLPAPER, 1u);
 }
 
 static window_t* native_topmost_window_at(sint32 x, sint32 y) {
@@ -1179,149 +1244,18 @@ static void native_update_controls_hover(sint32 sx, sint32 sy) {
     }
 }
 
-static void desktop_process_pointer_down(const input_event_t* event) {
-    sint32 x = event->data.mouse.x;
-    sint32 y = event->data.mouse.y;
-    uint32 buttons = (uint32)event->data.mouse.buttons;
-    g_desktop.mouse_x = x;
-    g_desktop.mouse_y = y;
-    g_desktop.mouse_buttons = (uint8)buttons;
-    if ((event->data.mouse.button_changed & MOUSE_BUTTON_LEFT) == 0) {
-        return;
-    }
-
+static void native_pointer_update_visuals(sint32 x, sint32 y,
+                                           uint32 buttons) {
     uint32 sw = desktop_screen_width();
     uint32 sh = desktop_screen_height();
     uint32 th = desktop_taskbar_height();
-    sint32 taskbar_y = (sint32)(sh - th);
-
-    if (point_in_rect(x, y, 0, taskbar_y, (sint32)sw, (sint32)th)) {
-        if (g_desktop.start_menu_open && !native_start_button_contains(x, y)) {
-            g_desktop.start_menu_open = 0;
-            desktop_mark_taskbar_dirty();
-            return;
-        }
-        if (native_dispatch_taskbar_event(GFX_EVENT_POINTER_DOWN,
-                                          x, y, buttons)) {
-            g_native.taskbar_pointer_active = 1;
-            g_native.taskbar_dirty = 1;
-        }
-        return;
-    }
-
-    if (g_desktop.start_menu_open) {
-        g_desktop.start_menu_open = 0;
-        desktop_mark_taskbar_dirty();
-        return;
-    }
-
-    for (sint32 i = (sint32)g_desktop.window_count - 1; i >= 0; i--) {
-        window_t* w = &g_desktop.windows[i];
-        desktop_hit_region_t hit = desktop_hit_test_window(w, x, y);
-        if (hit == DESKTOP_HIT_NONE) continue;
-        uint32 id = w->id;
-
-        if (hit == DESKTOP_HIT_CLOSE || hit == DESKTOP_HIT_MAXIMIZE) {
-            if (hit == DESKTOP_HIT_MAXIMIZE) {
-                desktop_focus_window(id);
-                w = desktop_find_window_by_id(id);
-                if (!w) return;
-            }
-            native_window_res_t* res = native_find_window_res(id);
-            if (res) {
-                native_layout_window_controls(res, w);
-                if (native_dispatch_controls_event(res, w,
-                                                   GFX_EVENT_POINTER_DOWN,
-                                                   x, y, buttons)) {
-                    g_desktop.active_window = id;
-                    g_desktop.active_hit = hit;
-                    res->dirty = 1;
-                    desktop_set_dirty();
-                    return;
-                }
-            }
-            if (hit == DESKTOP_HIT_CLOSE) {
-                desktop_close_window(id);
-            } else {
-                desktop_toggle_maximize(w);
-            }
-            return;
-        }
-
-        desktop_focus_window(id);
-        w = desktop_find_window_by_id(id);
-        if (!w) return;
-        g_desktop.active_window = id;
-        g_desktop.active_hit = hit;
-        g_desktop.drag_offset_x = x - (sint32)w->x;
-        g_desktop.drag_offset_y = y - (sint32)w->y;
-
-        if (hit == DESKTOP_HIT_CLIENT && w->handle_mouse) {
-            rect_t content;
-            desktop_get_window_content_rect(w, &content);
-            w->handle_mouse(w, x - content.x, y - content.y,
-                            g_desktop.mouse_buttons);
-            desktop_mark_window_dirty(w);
-        }
-        desktop_set_dirty();
-        return;
-    }
-}
-
-static void desktop_process_pointer_move(const input_event_t* event) {
-    sint32 x = event->data.mouse.x;
-    sint32 y = event->data.mouse.y;
-    uint32 buttons = (uint32)event->data.mouse.buttons;
-    g_desktop.mouse_x = x;
-    g_desktop.mouse_y = y;
-    g_desktop.mouse_buttons = (uint8)buttons;
-
-    if (g_native.taskbar_pointer_active) {
+    sint32 ty = (sint32)(sh - th);
+    int in_taskbar = point_in_rect(x, y, 0, ty, (sint32)sw, (sint32)th);
+    int taskbar_capture = g_native.taskbar_tree.pointer_down &&
+                          g_native.taskbar_tree.captured != NULL;
+    if (in_taskbar || taskbar_capture) {
         (void)native_dispatch_taskbar_event(GFX_EVENT_POINTER_MOVE,
-                                            x, y, buttons);
-        return;
-    }
-
-    if (g_desktop.active_window != 0 && (buttons & MOUSE_BUTTON_LEFT)) {
-        window_t* w = desktop_find_window_by_id(g_desktop.active_window);
-        if (!w) {
-            g_desktop.active_window = 0;
-            g_desktop.active_hit = DESKTOP_HIT_NONE;
-            return;
-        }
-        if (g_desktop.active_hit == DESKTOP_HIT_TITLEBAR &&
-            (w->flags & WINDOW_FLAG_DRAGGABLE)) {
-            desktop_move_window(w, x - g_desktop.drag_offset_x,
-                                y - g_desktop.drag_offset_y);
-            desktop_set_dirty();
-        } else if (g_desktop.active_hit == DESKTOP_HIT_RESIZE &&
-                   (w->flags & WINDOW_FLAG_RESIZABLE)) {
-            uint32 pad = g_native.layout.padding_small ?
-                         g_native.layout.padding_small : 4u;
-            uint32 nw = (uint32)(x - (sint32)w->x + (sint32)pad);
-            uint32 nh = (uint32)(y - (sint32)w->y + (sint32)pad);
-            desktop_resize_window(w, nw, nh);
-            desktop_set_dirty();
-        } else if (g_desktop.active_hit == DESKTOP_HIT_CLOSE ||
-                   g_desktop.active_hit == DESKTOP_HIT_MAXIMIZE) {
-            native_window_res_t* res = native_find_window_res(w->id);
-            if (res) {
-                native_layout_window_controls(res, w);
-                (void)native_dispatch_controls_event(res, w,
-                                                     GFX_EVENT_POINTER_MOVE,
-                                                     x, y, buttons);
-            }
-        }
-        return;
-    }
-
-    uint32 sw = desktop_screen_width();
-    uint32 sh = desktop_screen_height();
-    uint32 th = desktop_taskbar_height();
-    sint32 taskbar_y = (sint32)(sh - th);
-    if (point_in_rect(x, y, 0, taskbar_y, (sint32)sw, (sint32)th)) {
-        (void)native_dispatch_taskbar_event(GFX_EVENT_POINTER_MOVE,
-                                            x, y, buttons);
+                                            x, y, buttons, 0);
     } else if (g_native.taskbar_tree.hovered) {
         gfx_event_t ev;
         gfx_event_init_pointer(&ev, GFX_EVENT_POINTER_MOVE,
@@ -1335,42 +1269,305 @@ static void desktop_process_pointer_move(const input_event_t* event) {
     native_update_controls_hover(x, y);
 }
 
-static void desktop_process_pointer_up(const input_event_t* event) {
-    sint32 x = event->data.mouse.x;
-    sint32 y = event->data.mouse.y;
-    uint32 buttons = (uint32)event->data.mouse.buttons;
-    g_desktop.mouse_x = x;
-    g_desktop.mouse_y = y;
-    g_desktop.mouse_buttons = (uint8)buttons;
-    if ((event->data.mouse.button_changed & MOUSE_BUTTON_LEFT) == 0) {
+static void native_pointer_window_drag(const gfx_pointer_event_t* event) {
+    if (!event || g_desktop.active_window == 0) return;
+    window_t* w = desktop_find_window_by_id(g_desktop.active_window);
+    if (!w) {
+        g_desktop.active_window = 0;
+        g_desktop.active_hit = DESKTOP_HIT_NONE;
+        return;
+    }
+    if (g_desktop.active_hit == DESKTOP_HIT_TITLEBAR &&
+        (w->flags & WINDOW_FLAG_DRAGGABLE)) {
+        desktop_move_window(w, event->x - g_desktop.drag_offset_x,
+                            event->y - g_desktop.drag_offset_y);
+        desktop_set_dirty();
+    } else if (g_desktop.active_hit == DESKTOP_HIT_RESIZE &&
+               (w->flags & WINDOW_FLAG_RESIZABLE)) {
+        uint32 pad = g_native.layout.padding_small ?
+                     g_native.layout.padding_small : 4u;
+        sint64 nw = (sint64)event->x - (sint64)w->x + (sint64)pad;
+        sint64 nh = (sint64)event->y - (sint64)w->y + (sint64)pad;
+        if (nw < 1) nw = 1;
+        if (nh < 1) nh = 1;
+        desktop_resize_window(w, (uint32)nw, (uint32)nh);
+        desktop_set_dirty();
+    }
+}
+
+static void native_pointer_press(const gfx_pointer_event_t* event) {
+    if ((event->button & MOUSE_BUTTON_LEFT) == 0) return;
+    uint32 kind = native_target_kind(event->target);
+    uint32 value = native_target_value(event->target);
+    sint32 x = event->x;
+    sint32 y = event->y;
+    uint32 buttons = event->buttons;
+
+    if (kind == PTR_TARGET_TASKBAR_WIDGET) {
+        if (native_dispatch_taskbar_event(GFX_EVENT_POINTER_DOWN,
+                                          x, y, buttons, 0)) {
+            g_native.taskbar_dirty = 1;
+        }
+        return;
+    }
+    if (kind == PTR_TARGET_MENU_MODAL) {
+        if (g_desktop.start_menu_open) {
+            g_desktop.start_menu_open = 0;
+            desktop_mark_taskbar_dirty();
+        }
+        return;
+    }
+    if (kind == PTR_TARGET_MENU_WIDGET) {
+        (void)native_dispatch_menu_event(GFX_EVENT_POINTER_DOWN,
+                                         x, y, buttons, 0);
+        return;
+    }
+    if (kind != PTR_TARGET_WINDOW_CLOSE &&
+        kind != PTR_TARGET_WINDOW_MAXIMIZE &&
+        kind != PTR_TARGET_WINDOW_TITLEBAR &&
+        kind != PTR_TARGET_WINDOW_RESIZE &&
+        kind != PTR_TARGET_WINDOW_CLIENT) {
         return;
     }
 
-    if (g_native.taskbar_pointer_active) {
-        (void)native_dispatch_taskbar_event(GFX_EVENT_POINTER_UP,
-                                            x, y, buttons);
-        g_native.taskbar_pointer_active = 0;
+    window_t* w = desktop_find_window_by_id(value);
+    if (!w) return;
+
+    if (kind == PTR_TARGET_WINDOW_CLOSE ||
+        kind == PTR_TARGET_WINDOW_MAXIMIZE) {
+        desktop_hit_region_t hit = kind == PTR_TARGET_WINDOW_CLOSE ?
+            DESKTOP_HIT_CLOSE : DESKTOP_HIT_MAXIMIZE;
+        if (hit == DESKTOP_HIT_MAXIMIZE) {
+            desktop_focus_window(value);
+            w = desktop_find_window_by_id(value);
+            if (!w) return;
+        }
+        native_window_res_t* res = native_find_window_res(value);
+        if (res) {
+            native_layout_window_controls(res, w);
+            if (native_dispatch_controls_event(res, w,
+                                               GFX_EVENT_POINTER_DOWN,
+                                               x, y, buttons)) {
+                g_desktop.active_window = value;
+                g_desktop.active_hit = hit;
+                res->dirty = 1;
+                desktop_set_dirty();
+                return;
+            }
+        }
+        if (hit == DESKTOP_HIT_CLOSE) {
+            desktop_close_window(value);
+        } else {
+            desktop_toggle_maximize(w);
+        }
+        return;
+    }
+
+    desktop_focus_window(value);
+    w = desktop_find_window_by_id(value);
+    if (!w) return;
+    desktop_hit_region_t hit = kind == PTR_TARGET_WINDOW_TITLEBAR ?
+        DESKTOP_HIT_TITLEBAR :
+        (kind == PTR_TARGET_WINDOW_RESIZE ? DESKTOP_HIT_RESIZE :
+         DESKTOP_HIT_CLIENT);
+    g_desktop.active_window = value;
+    g_desktop.active_hit = hit;
+    g_desktop.drag_offset_x = x - (sint32)w->x;
+    g_desktop.drag_offset_y = y - (sint32)w->y;
+
+    if (hit == DESKTOP_HIT_CLIENT && w->handle_mouse) {
+        rect_t content;
+        desktop_get_window_content_rect(w, &content);
+        w->handle_mouse(w, x - content.x, y - content.y,
+                        g_desktop.mouse_buttons);
+        desktop_mark_window_dirty(w);
+    }
+    desktop_set_dirty();
+}
+
+static void native_pointer_move(const gfx_pointer_event_t* event) {
+    sint32 x = event->x;
+    sint32 y = event->y;
+    uint32 buttons = event->buttons;
+    native_pointer_update_visuals(x, y, buttons);
+
+    uint32 kind = native_target_kind(event->target);
+    if (event->type == GFX_POINTER_EV_DRAG_START ||
+        event->type == GFX_POINTER_EV_DRAG_MOVE) {
+        if (kind == PTR_TARGET_WINDOW_TITLEBAR ||
+            kind == PTR_TARGET_WINDOW_RESIZE) {
+            native_pointer_window_drag(event);
+        }
+        if (g_desktop.active_window != 0 &&
+            (g_desktop.active_hit == DESKTOP_HIT_CLOSE ||
+             g_desktop.active_hit == DESKTOP_HIT_MAXIMIZE)) {
+            window_t* w = desktop_find_window_by_id(g_desktop.active_window);
+            native_window_res_t* res =
+                native_find_window_res(g_desktop.active_window);
+            if (w && res) {
+                native_layout_window_controls(res, w);
+                (void)native_dispatch_controls_event(res, w,
+                                                     GFX_EVENT_POINTER_MOVE,
+                                                     x, y, buttons);
+            }
+        }
+        return;
+    }
+
+    if (event->type == GFX_POINTER_EV_MOVE &&
+        g_desktop.active_window != 0 &&
+        (g_desktop.active_hit == DESKTOP_HIT_CLOSE ||
+         g_desktop.active_hit == DESKTOP_HIT_MAXIMIZE)) {
+        window_t* w = desktop_find_window_by_id(g_desktop.active_window);
+        native_window_res_t* res =
+            native_find_window_res(g_desktop.active_window);
+        if (w && res) {
+            native_layout_window_controls(res, w);
+            (void)native_dispatch_controls_event(res, w,
+                                                 GFX_EVENT_POINTER_MOVE,
+                                                 x, y, buttons);
+        }
+    }
+}
+
+static void native_pointer_release(const gfx_pointer_event_t* event) {
+    if ((event->button & MOUSE_BUTTON_LEFT) == 0) return;
+    uint32 kind = native_target_kind(event->target);
+    uint32 value = native_target_value(event->target);
+    sint32 x = event->x;
+    sint32 y = event->y;
+    uint32 buttons = event->buttons;
+
+    if (kind == PTR_TARGET_TASKBAR_WIDGET) {
+        if (g_native.taskbar_tree.pointer_down ||
+            g_native.taskbar_tree.captured) {
+            (void)native_dispatch_taskbar_event(GFX_EVENT_POINTER_UP,
+                                                x, y, buttons, 0);
+            g_native.taskbar_dirty = 1;
+        }
+        return;
+    }
+    if (kind == PTR_TARGET_MENU_WIDGET) {
+        (void)native_dispatch_menu_event(GFX_EVENT_POINTER_UP,
+                                         x, y, buttons, 0);
+        return;
+    }
+    if (kind != PTR_TARGET_WINDOW_CLOSE &&
+        kind != PTR_TARGET_WINDOW_MAXIMIZE &&
+        kind != PTR_TARGET_WINDOW_TITLEBAR &&
+        kind != PTR_TARGET_WINDOW_RESIZE &&
+        kind != PTR_TARGET_WINDOW_CLIENT) {
+        return;
+    }
+    if (g_desktop.active_window != value) return;
+
+    desktop_hit_region_t hit = g_desktop.active_hit;
+    g_desktop.active_window = 0;
+    g_desktop.active_hit = DESKTOP_HIT_NONE;
+    if (hit == DESKTOP_HIT_CLOSE || hit == DESKTOP_HIT_MAXIMIZE) {
+        window_t* w = desktop_find_window_by_id(value);
+        native_window_res_t* res = native_find_window_res(value);
+        if (w && res) {
+            native_layout_window_controls(res, w);
+            (void)native_dispatch_controls_event(res, w,
+                                                 GFX_EVENT_POINTER_UP,
+                                                 x, y, buttons);
+            res->dirty = 1;
+        }
+    }
+    desktop_set_dirty();
+}
+
+static void native_pointer_wheel(const gfx_pointer_event_t* event) {
+    uint32 kind = native_target_kind(event->target);
+    sint32 x = event->x;
+    sint32 y = event->y;
+    uint32 buttons = event->buttons;
+    sint32 delta = event->wheel_delta;
+
+    if (kind == PTR_TARGET_TASKBAR_WIDGET) {
+        (void)native_dispatch_taskbar_event(GFX_EVENT_POINTER_WHEEL,
+                                            x, y, buttons, delta);
+    } else if (kind == PTR_TARGET_MENU_WIDGET ||
+               (g_desktop.start_menu_open &&
+                kind == PTR_TARGET_MENU_MODAL)) {
+        (void)native_dispatch_menu_event(GFX_EVENT_POINTER_WHEEL,
+                                         x, y, buttons, delta);
+    } else if (kind == PTR_TARGET_WINDOW_CLIENT) {
+        /* Client wheel delivery is attached to the WM window surface in the
+         * next step; the pointer FSM still logs and reports the target. */
+        desktop_set_dirty();
+    }
+    native_pointer_update_visuals(x, y, buttons);
+}
+
+static void native_pointer_cancel_event(const gfx_pointer_event_t* event) {
+    (void)event;
+    if (g_native.taskbar_tree.pointer_down ||
+        g_native.taskbar_tree.captured) {
+        gfx_event_t up;
+        gfx_event_init_pointer(&up, GFX_EVENT_POINTER_UP,
+                               -10000, -10000, 0, 0);
+        (void)gfx_widget_tree_dispatch(&g_native.taskbar_tree, &up);
         g_native.taskbar_dirty = 1;
-        return;
     }
-
     if (g_desktop.active_window != 0) {
         uint32 id = g_desktop.active_window;
         desktop_hit_region_t hit = g_desktop.active_hit;
         g_desktop.active_window = 0;
         g_desktop.active_hit = DESKTOP_HIT_NONE;
-        window_t* w = desktop_find_window_by_id(id);
-        if (w && (hit == DESKTOP_HIT_CLOSE || hit == DESKTOP_HIT_MAXIMIZE)) {
+        if (hit == DESKTOP_HIT_CLOSE || hit == DESKTOP_HIT_MAXIMIZE) {
+            window_t* w = desktop_find_window_by_id(id);
             native_window_res_t* res = native_find_window_res(id);
-            if (res) {
+            if (w && res) {
                 native_layout_window_controls(res, w);
-                (void)native_dispatch_controls_event(res, w,
-                                                     GFX_EVENT_POINTER_UP,
-                                                     x, y, buttons);
+                gfx_event_t up;
+                gfx_event_init_pointer(&up, GFX_EVENT_POINTER_UP,
+                                       -10000, -10000, 0, 0);
+                (void)gfx_widget_tree_dispatch(&res->controls_tree, &up);
                 res->dirty = 1;
             }
         }
         desktop_set_dirty();
+    }
+    desktop_set_dirty();
+}
+
+static void native_pointer_dispatch(const gfx_pointer_event_t* event,
+                                    void* user_data) {
+    (void)user_data;
+    if (!event || !g_native.active) return;
+    g_desktop.mouse_x = event->x;
+    g_desktop.mouse_y = event->y;
+    g_desktop.mouse_buttons = (uint8)event->buttons;
+
+    switch (event->type) {
+        case GFX_POINTER_EV_HOVER:
+            native_pointer_update_visuals(event->x, event->y,
+                                          event->buttons);
+            break;
+        case GFX_POINTER_EV_PRESS:
+            native_pointer_press(event);
+            break;
+        case GFX_POINTER_EV_MOVE:
+        case GFX_POINTER_EV_DRAG_START:
+        case GFX_POINTER_EV_DRAG_MOVE:
+            native_pointer_move(event);
+            break;
+        case GFX_POINTER_EV_RELEASE:
+            native_pointer_release(event);
+            break;
+        case GFX_POINTER_EV_WHEEL:
+            native_pointer_wheel(event);
+            break;
+        case GFX_POINTER_EV_CANCEL:
+            native_pointer_cancel_event(event);
+            break;
+        case GFX_POINTER_EV_CLICK:
+        case GFX_POINTER_EV_DOUBLE_CLICK:
+        case GFX_POINTER_EV_NONE:
+        default:
+            break;
     }
 }
 
@@ -1381,13 +1578,10 @@ static void desktop_process_pending_input(void) {
         g_pending_event_tail = (uint16)((tail + 1u) % DESKTOP_EVENT_QUEUE);
         switch (ev.type) {
             case INPUT_EVENT_MOUSE_MOVE:
-                desktop_process_pointer_move(&ev);
-                break;
             case INPUT_EVENT_MOUSE_PRESS:
-                desktop_process_pointer_down(&ev);
-                break;
             case INPUT_EVENT_MOUSE_RELEASE:
-                desktop_process_pointer_up(&ev);
+            case INPUT_EVENT_MOUSE_WHEEL:
+                gfx_pointer_handle_event(&ev);
                 break;
             default:
                 break;
@@ -1545,14 +1739,17 @@ static void native_place_layers(gfx_scene_t* scene) {
 
 static void native_shell_fail(void) {
     graphics_reset_target();
+    if (gfx_compositor_available()) {
+        gfx_compositor_set_cursor(NULL, 0, 0, 0u);
+    }
     gfx_scene_t* scene = gfx_compositor_available() ? gfx_compositor_scene() : NULL;
     if (scene) {
-        uint32 nodes[8] = {
+        uint32 nodes[7] = {
             g_native.wallpaper_node, g_native.taskbar_node, g_native.menu_node,
             g_native.vfs_node, g_native.usb_node, g_native.pause_bg_node,
-            g_native.pause_label_node, g_native.cursor_node
+            g_native.pause_label_node
         };
-        for (uint32 i = 0; i < 8; i++) {
+        for (uint32 i = 0; i < 7; i++) {
             if (nodes[i] != 0) {
                 (void)gfx_scene_remove(scene, nodes[i]);
             }
@@ -1569,7 +1766,6 @@ static void native_shell_fail(void) {
     native_release_surface(&g_native.vfs_overlay);
     native_release_surface(&g_native.usb_overlay);
     native_release_surface(&g_native.pause_label);
-    native_release_surface(&g_native.cursor);
     for (uint32 i = 0; i < MAX_WINDOWS; i++) {
         native_release_surface(&g_native.windows[i].surface);
     }
@@ -1640,10 +1836,6 @@ static int native_shell_init(void) {
                            pw, ph) != 0) {
         goto fail;
     }
-    if (native_layer_alloc(&g_native.cursor, &g_native.cursor_damage,
-                           CURSOR_W, CURSOR_H) != 0) {
-        goto fail;
-    }
 
     native_layout_all_widgets();
 
@@ -1653,10 +1845,10 @@ static int native_shell_init(void) {
     native_draw_vfs_surface();
     native_clear_transparent(&g_native.usb_overlay);
     native_draw_pause_label_surface();
-    native_draw_cursor_surface();
 
     /* Base layer order: wallpaper, taskbar, menu, [windows], VFS, USB,
-     * pause overlay, cursor.  Windows are restacked into index 3.. later. */
+     * pause overlay.  The software cursor is a compositor overlay above all
+     * scene nodes and is never added to the scene. */
     g_native.wallpaper_node = gfx_scene_add_surface(scene, &g_native.wallpaper,
                                                     0, 0, 255, 1);
     if (g_native.wallpaper_node == 0) goto fail;
@@ -1695,13 +1887,10 @@ static int native_shell_init(void) {
         scene, &g_native.pause_label, plx, ply, 255, 0);
     if (g_native.pause_label_node == 0) goto fail;
 
-    g_native.cursor_node = gfx_scene_add_surface(scene, &g_native.cursor,
-                                                 g_desktop.mouse_x,
-                                                 g_desktop.mouse_y, 255, 1);
-    if (g_native.cursor_node == 0) goto fail;
-    g_native.cursor_x = g_desktop.mouse_x;
-    g_native.cursor_y = g_desktop.mouse_y;
-    g_native.cursor_position_valid = 1;
+    native_cursor_build();
+    if (!g_native.cursor_sprite.valid) goto fail;
+    gfx_compositor_set_cursor(&g_native.cursor_sprite,
+                              input_get_mouse_x(), input_get_mouse_y(), 1u);
 
     g_native.pause_generation = ux_pause_generation();
     g_native.usb_initialized = 0;
@@ -1711,7 +1900,6 @@ static int native_shell_init(void) {
     g_native.menu_dirty = 0;
     g_native.vfs_dirty = 0;
     g_native.pause_dirty = 0;
-    g_native.cursor_dirty = 0;
     g_native.active = 1;
     gfx_compositor_invalidate_all();
     return 0;
@@ -1843,6 +2031,12 @@ static void native_apply_theme(void) {
     gfx_scene_t* scene = gfx_compositor_scene();
     if (!scene) return;
 
+    int cx = input_get_mouse_x();
+    int cy = input_get_mouse_y();
+    /* Hide the old-shape cursor first so its old rect is damaged before the
+     * sprite is rebuilt with the new palette/scale. */
+    gfx_compositor_set_cursor(&g_native.cursor_sprite, cx, cy, 0u);
+
     native_recompute_layout();
     uint32 sw = g_native.screen_w;
     uint32 sh = g_native.screen_h;
@@ -1882,6 +2076,8 @@ static void native_apply_theme(void) {
                               scene, g_native.pause_label_node, pw, ph);
 
     native_layout_all_widgets();
+    native_cursor_build();
+    gfx_compositor_set_cursor(&g_native.cursor_sprite, cx, cy, 1u);
 
     native_draw_wallpaper_surface();
     native_draw_taskbar_surface();
@@ -1889,7 +2085,6 @@ static void native_apply_theme(void) {
     native_draw_vfs_surface();
     native_draw_usb_overlay_surface();
     native_draw_pause_label_surface();
-    native_draw_cursor_surface();
 
     /* Force damage on every retained background/layer surface so the
      * compositor picks up the new palette without a full-screen fallback
@@ -1900,7 +2095,6 @@ static void native_apply_theme(void) {
     gfx_surface_mark_all_dirty(&g_native.vfs_overlay);
     gfx_surface_mark_all_dirty(&g_native.usb_overlay);
     gfx_surface_mark_all_dirty(&g_native.pause_label);
-    gfx_surface_mark_all_dirty(&g_native.cursor);
 
     native_place_layers(scene);
 
@@ -1915,7 +2109,6 @@ static void native_apply_theme(void) {
     g_native.menu_dirty = 0;
     g_native.vfs_dirty = 0;
     g_native.pause_dirty = 0;
-    g_native.cursor_dirty = 0;
 }
 
 static void desktop_native_reconcile(void) {
@@ -1951,11 +2144,6 @@ static void desktop_native_reconcile(void) {
         native_draw_pause_label_surface();
         g_native.pause_dirty = 0;
     }
-    if (g_native.cursor_dirty) {
-        native_draw_cursor_surface();
-        g_native.cursor_dirty = 0;
-    }
-
     uint8 want_menu = g_desktop.start_menu_open ? 1u : 0u;
     if (want_menu != g_native.menu_visible) {
         (void)gfx_scene_set_visible(scene, g_native.menu_node, want_menu);
@@ -1974,6 +2162,9 @@ static void desktop_native_reconcile(void) {
     uint32 pgen = ux_pause_generation();
     if (pgen != g_native.pause_generation) {
         uint8 paused = ux_is_paused() ? 1u : 0u;
+        if (paused) {
+            gfx_pointer_cancel("pause");
+        }
         (void)gfx_scene_set_visible(scene, g_native.pause_bg_node, paused);
         (void)gfx_scene_set_visible(scene, g_native.pause_label_node, paused);
         g_native.pause_generation = pgen;
@@ -1985,12 +2176,10 @@ static void desktop_native_reconcile(void) {
     int my = input_get_mouse_y();
     g_desktop.mouse_x = mx;
     g_desktop.mouse_y = my;
-    if (!g_native.cursor_position_valid ||
-        mx != g_native.cursor_x || my != g_native.cursor_y) {
-        (void)gfx_scene_move(scene, g_native.cursor_node, mx, my);
-        g_native.cursor_x = mx;
-        g_native.cursor_y = my;
-        g_native.cursor_position_valid = 1;
+    /* The compositor overlay no-ops when the position is unchanged and only
+     * damages the old/new cursor rectangles when it moves. */
+    if (g_native.cursor_sprite.valid) {
+        gfx_compositor_set_cursor(&g_native.cursor_sprite, mx, my, 1u);
     }
 
     g_desktop.last_mouse_x = g_desktop.mouse_x;
@@ -2024,6 +2213,7 @@ void desktop_init(void) {
         graphics_reset_target();
     }
 
+    gfx_pointer_init(native_pointer_hit_test, native_pointer_dispatch, NULL);
     input_add_listener("desktop", desktop_input_handler, NULL, 10);
 }
 
@@ -2301,7 +2491,8 @@ void desktop_draw_window(window_t* w) {
 }
 
 void desktop_draw_mouse_direct(void) {
-    desktop_set_dirty();
+    /* Compatibility no-op: the cursor is a compositor overlay and must never
+     * be drawn directly into the backbuffer from IRQ/legacy callers. */
 }
 
 void desktop_draw(void) {

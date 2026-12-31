@@ -357,8 +357,13 @@ def run_script(qmp, serial, proc, script_path, out_dir, timeout):
                     send_key(qmp, qcode, False)
                     time.sleep(0.05)
             elif cmd == "wheel":
-                send_events(qmp, [{"type": "rel",
-                                   "data": {"axis": "wheel", "value": int(parts[1])}}])
+                value = int(parts[1])
+                button = "wheel-up" if value > 0 else "wheel-down"
+                for _ in range(abs(value)):
+                    send_button(qmp, button, True)
+                    time.sleep(0.05)
+                    send_button(qmp, button, False)
+                    time.sleep(0.05)
             elif cmd == "sleep":
                 serial.wait_quiet(int(parts[1]))
             elif cmd == "assert-pixel":
@@ -399,6 +404,50 @@ def run_script(qmp, serial, proc, script_path, out_dir, timeout):
                         break
                 if not varied:
                     raise RuntimeError(f"assert-nonuniform region {x},{y} {w}x{h} is uniform")
+            elif cmd in ("assert-region-equal", "assert-region-differs"):
+                if len(parts) not in (7, 8):
+                    raise RuntimeError(f"{cmd} needs two shots and x y w h")
+                name_a, name_b = parts[1], parts[2]
+                x, y, w, h = (int(parts[3]), int(parts[4]),
+                              int(parts[5]), int(parts[6]))
+                # Allow a trailing tolerance value; default exact match.
+                tol = int(parts[7]) if len(parts) > 7 else 0
+                paths = []
+                for name in (name_a, name_b):
+                    path = shots.get(os.path.basename(name))
+                    if not path and os.path.exists(name):
+                        path = name
+                    if not path:
+                        raise RuntimeError(f"{cmd}: no screenshot named {name}")
+                    paths.append(path)
+                wa, ha, pxa = parse_ppm(paths[0])
+                wb, hb, pxb = parse_ppm(paths[1])
+                if (wa, ha) != (wb, hb):
+                    raise RuntimeError(
+                        f"{cmd}: screenshot sizes differ {wa}x{ha} vs {wb}x{hb}")
+                if x < 0 or y < 0 or x + w > wa or y + h > ha or w <= 0 or h <= 0:
+                    raise RuntimeError(f"{cmd} out of bounds")
+                differ = False
+                first_diff = None
+                for yy in range(y, y + h):
+                    for xx in range(x, x + w):
+                        a = ppm_pixel(pxa, wa, xx, yy)
+                        b = ppm_pixel(pxb, wa, xx, yy)
+                        if any(abs(a[i] - b[i]) > tol for i in range(3)):
+                            differ = True
+                            first_diff = (xx, yy, a, b)
+                            break
+                    if differ:
+                        break
+                if cmd == "assert-region-equal" and differ:
+                    xx, yy, a, b = first_diff
+                    raise RuntimeError(
+                        f"assert-region-equal {name_a} {name_b}: first diff "
+                        f"at {xx},{yy} {b} != {a}")
+                if cmd == "assert-region-differs" and not differ:
+                    raise RuntimeError(
+                        f"assert-region-differs {name_a} {name_b}: region "
+                        f"{x},{y} {w}x{h} is identical")
             else:
                 raise RuntimeError(f"unknown script command: {cmd}")
         except Exception as exc:

@@ -705,9 +705,9 @@ void draw_progress_bar(uint32 x, uint32 y, uint32 w, uint32 percent, uint8 color
 }
 
 void draw_cursor(uint32 x, uint32 y, uint8 visible) {
-    if (!visible) return;
-    draw_line((sint32)x, (sint32)y, (sint32)x, (sint32)(y + 12), COLOR_WHITE);
-    draw_line((sint32)x, (sint32)y, (sint32)(x + 8), (sint32)(y + 8), COLOR_WHITE);
-    draw_line((sint32)(x + 2), (sint32)(y + 10), (sint32)(x + 6), (sint32)(y + 14), COLOR_WHITE);
-    draw_line((sint32)(x + 5), (sint32)(y + 8), (sint32)(x + 9), (sint32)(y + 12), COLOR_WHITE);
+    /* Compatibility no-op: the software cursor is a compositor overlay and
+     * must never be drawn into retained surfaces or the backbuffer here. */
+    (void)x;
+    (void)y;
+    (void)visible;
 }

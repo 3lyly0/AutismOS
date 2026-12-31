@@ -1,0 +1,66 @@
+# Step 5.7 verification: software cursor overlay and pointer state machine.
+wait POINTER: selftest PASS
+wait GUI: widget selftest PASS
+sleep 600
+
+# Fast large move: screenshot at A, jump to B, then restore to A.  The cursor
+# must not leave trails and the original cursor region must be repainted from
+# the retained scene on restore.
+shot cursor-a.ppm
+move -440 -280
+sleep 200
+shot cursor-b.ppm
+assert-region-differs cursor-a.ppm cursor-b.ppm 196 116 24 28
+move 440 280
+sleep 200
+shot cursor-restored.ppm
+assert-region-equal cursor-a.ppm cursor-restored.ppm 0 0 1280 800
+
+# Hover the taskbar start widget in native 1280x800 coordinates.  Split the
+# long diagonal into two QMP events so QEMU's 16-byte PS/2 queue drains in
+# IntelliMouse mode.
+move -508 385
+sleep 150
+move -84 0
+sleep 250
+shot cursor-hover.ppm
+expect [pointer] hover target=33554443 x=48 y=785
+expect [pointer] state=hover x=48 y=785 hover=33554443
+
+# Single click on the start widget opens the launcher.
+click left
+sleep 500
+expect [pointer] press target=33554443 button=1 x=48 y=785
+expect [pointer] release target=33554443 dragged=0 x=48 y=785
+expect [pointer] click target=33554443 button=1 count=1 x=48 y=785
+expect [pointer] state=pressed x=48 y=785 hover=33554443 capture=33554443
+
+# Double click: two clicks on the same target/button within 400 ms.
+doubleclick left
+sleep 250
+expect [pointer] click target=33554443 button=1 count=2 x=48 y=785
+expect-count 1 [pointer] double-click target=33554443 button=1 x=48 y=785
+
+# Close the launcher from the keyboard so the drag below starts at the widget.
+key esc
+sleep 700
+
+# Drag past the 4 px threshold and release outside the originating widget.
+# Capture must survive leaving the widget and the release must not synthesize
+# a click.
+drag left 240 -240 8
+sleep 250
+expect [pointer] drag-start target=33554443 x=78 y=755
+expect [pointer] state=drag x=78 y=755 hover=33554443 capture=33554443
+expect [pointer] release target=33554443 dragged=1 x=288 y=545
+expect [pointer] hover target=16777217 x=288 y=545
+expect-count 0 [pointer] click target=33554443 button=1 count=1 x=288 y=545
+
+# Wheel over the taskbar start widget dispatches to the widget under pointer.
+move -240 240
+sleep 250
+wheel 1
+sleep 250
+expect [pointer] wheel target=33554443 x=48 y=785
+expect [pointer] state=hover x=48 y=785 hover=33554443
+expect-clean

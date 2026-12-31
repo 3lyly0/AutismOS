@@ -45,9 +45,10 @@
 // ============================================================================
 
 static struct {
-    uint8 packet[3];
+    uint8 packet[4];
     uint8 packet_index;
     uint8 initialized;
+    uint8 wheel_mode;
 } g_mouse_driver;
 
 // ============================================================================
@@ -89,6 +90,27 @@ static void mouse_send_command(uint8 cmd) {
     mouse_read_data();  // Acknowledge
 }
 
+static void mouse_set_sample_rate(uint8 rate) {
+    mouse_write_command(0xF3);
+    (void)mouse_read_data();  // Acknowledge
+    mouse_write_command(rate);
+    (void)mouse_read_data();  // Acknowledge
+}
+
+static uint8 mouse_detect_wheel(void) {
+    /* IntelliMouse magic sample-rate sequence: 200, 100, 80 then Get ID. */
+    mouse_set_sample_rate(200);
+    mouse_set_sample_rate(100);
+    mouse_set_sample_rate(80);
+    mouse_write_command(0xF2);
+    uint8 ack = mouse_read_data();
+    uint8 id = mouse_read_data();
+    if (ack != 0xFA) {
+        return 0;
+    }
+    return id == 0x03 ? 1u : 0u;
+}
+
 // ============================================================================
 // Interrupt Handler
 // ============================================================================
@@ -107,18 +129,26 @@ void mouse_handler(REGISTERS* r __attribute__((unused))) {
         return;
     }
 
-    // Accumulate packet
+    // Accumulate packet (3-byte standard or 4-byte IntelliMouse with wheel).
     g_mouse_driver.packet[g_mouse_driver.packet_index++] = data;
-    
-    // Wait for complete 3-byte packet
-    if (g_mouse_driver.packet_index < 3) {
+    uint8 expected = g_mouse_driver.wheel_mode ? 4u : 3u;
+    if (g_mouse_driver.packet_index < expected) {
         return;
     }
     g_mouse_driver.packet_index = 0;
-    
-    mouse_process_report(g_mouse_driver.packet[0],
-                         g_mouse_driver.packet[1],
-                         g_mouse_driver.packet[2]);
+
+    if (g_mouse_driver.wheel_mode) {
+        /* IntelliMouse 4th byte carries the signed wheel delta. */
+        sint32 wheel = (sint32)(sint8)(g_mouse_driver.packet[3] << 4) / 16;
+        mouse_process_report_with_wheel(g_mouse_driver.packet[0],
+                                        g_mouse_driver.packet[1],
+                                        g_mouse_driver.packet[2],
+                                        wheel, INPUT_SOURCE_PS2);
+    } else {
+        mouse_process_report(g_mouse_driver.packet[0],
+                             g_mouse_driver.packet[1],
+                             g_mouse_driver.packet[2]);
+    }
 }
 
 /*
@@ -215,6 +245,7 @@ void mouse_init(void) {
     // Reset state
     g_mouse_driver.packet_index = 0;
     g_mouse_driver.initialized = 0;
+    g_mouse_driver.wheel_mode = 0;
     
     // Enable auxiliary device (mouse)
     mouse_wait_write();
@@ -235,7 +266,11 @@ void mouse_init(void) {
     
     // Set defaults
     mouse_send_command(MOUSE_CMD_SET_DEFAULTS);
-    
+
+    // Probe for IntelliMouse wheel support (4-byte reports).
+    g_mouse_driver.wheel_mode = mouse_detect_wheel();
+    mouse_set_sample_rate(100);
+
     // Enable streaming
     mouse_send_command(MOUSE_CMD_ENABLE_STREAMING);
     

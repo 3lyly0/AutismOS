@@ -24,9 +24,19 @@ typedef struct gfx_compositor_stats {
     uint8 reserved[3];
 } gfx_compositor_stats_t;
 
+struct gfx_cursor_sprite;
+
 int gfx_compositor_init(gfx_scene_t* scene);
 uint8 gfx_compositor_available(void);
 gfx_scene_t* gfx_compositor_scene(void);
+
+/* Software cursor compositor overlay.  The cursor is never a scene node or
+ * part of retained surfaces; changing its sprite/position/hotspot/visibility
+ * damages both old and new cursor rectangles. */
+void gfx_compositor_set_cursor(const struct gfx_cursor_sprite* sprite,
+                               sint32 x, sint32 y, uint8 visible);
+void gfx_compositor_refresh_cursor(void);
+gfx_rect_t gfx_compositor_cursor_rect(void);
 
 void gfx_compositor_invalidate(gfx_rect_t rect);
 void gfx_compositor_invalidate_all(void);
@@ -46,5 +56,6 @@ void gfx_frame_flush_stats(void);
 
 /* Offscreen selftest: returns 0 on success and logs damage selftest PASS. */
 int gfx_compositor_selftest(void);
+int gfx_compositor_cursor_selftest(void);
 
 #endif /* GFX_COMPOSITOR_H */

@@ -54,6 +54,7 @@ void draw_filled_rect(uint32 x, uint32 y, uint32 w, uint32 h, uint8 color);
 void draw_text(uint32 x, uint32 y, const char* text, uint8 color);
 void draw_text_scaled(uint32 x, uint32 y, const char* text, uint8 color, uint32 scale);
 void draw_char(uint32 x, uint32 y, char ch, uint8 color);
+/* Compatibility no-op: cursor is rendered only as a compositor overlay. */
 void draw_cursor(uint32 x, uint32 y, uint8 visible);
 
 void draw_text_with_bg(uint32 x, uint32 y, const char* text, uint8 fg_color, uint8 bg_color);
