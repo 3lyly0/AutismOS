@@ -7,7 +7,9 @@
  * Legacy Input Subsystem - AutismOS
  * 
  * This provides backward compatibility with the old input system.
- * New code should use input_manager.h instead.
+ * Hardware keyboard/mouse reports enter the IRQ-safe raw queue
+ * (input_queue.h) and are normalized and dispatched in the main loop by
+ * input_manager.h/input_pump().  New code should use input_manager.h.
  */
 
 // Legacy event type codes (for IPC messages)

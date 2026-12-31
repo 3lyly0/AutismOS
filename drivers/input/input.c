@@ -3,8 +3,9 @@
 #include "process.h"
 
 // Target process for legacy IPC-delivered input events.
-// The active desktop shell handles input directly, but this path remains
-// available for future user-space apps that consume queued events.
+// Hardware reports now enter the IRQ-safe raw queue and are dispatched in the
+// main-loop input_pump(); this legacy path remains available for future
+// user-space apps that consume queued events from main-loop context.
 static uint32 input_target_pid = 1;
 
 // Initialize input subsystem

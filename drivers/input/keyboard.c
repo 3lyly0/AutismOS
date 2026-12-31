@@ -8,14 +8,8 @@
 #include "string.h"
 #include "video.h"
 #include "kheap.h"
-#include "ux.h"
-#include "desktop.h"
+#include "input_queue.h"
 
-static BOOL g_caps_lock = FALSE;
-static BOOL g_shift_pressed = FALSE;
-static BOOL g_alt_pressed = FALSE;
-static BOOL g_ctrl_pressed = FALSE;
-static BOOL g_extended = FALSE;  // E0 prefix received
 char g_ch = 0;
 
 #define KB_BUFFER_SIZE 256
@@ -35,18 +29,10 @@ int kb_has_char(void) {
     return g_kb_head != g_kb_tail;
 }
 
-#define SCAN_CODE_KEY_CTRL 0x1D
-
-char g_scan_code_chars[128] = {
-    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-    '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
-    0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0,
-    '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ',
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    '-', 0, 0, 0, '+', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-};
-
+/* Main-loop input translation delivers legacy buffered characters here. */
+void keyboard_enqueue_char(char ch) {
+    kb_enqueue(ch);
+}
 
 static int get_scancode() {
     int i, scancode = 0;
@@ -61,189 +47,29 @@ static int get_scancode() {
     return 0;
 }
 
-char alternate_chars(char ch) {
-    switch(ch) {
-        case '`': return '~';
-        case '1': return '!';
-        case '2': return '@';
-        case '3': return '#';
-        case '4': return '$';
-        case '5': return '%';
-        case '6': return '^';
-        case '7': return '&';
-        case '8': return '*';
-        case '9': return '(';
-        case '0': return ')';
-        case '-': return '_';
-        case '=': return '+';
-        case '[': return '{';
-        case ']': return '}';
-        case '\\': return '|';
-        case ';': return ':';
-        case '\'': return '\"';
-        case ',': return '<';
-        case '.': return '>';
-        case '/': return '?';
-        default: return ch;
-    }
-}
-
 void keyboard_handler(REGISTERS *r __attribute__((unused))) {
     int scancode = get_scancode();
-    keyboard_process_scancode(scancode);
+    if (scancode > 0) {
+        keyboard_process_scancode(scancode);
+    }
 }
 
 /*
- * Process a set-1 scancode through the full translation pipeline.
- * Shared by the PS/2 IRQ path and the USB HID keyboard driver, which
- * translates HID usage IDs into set-1 scancodes and calls this.
+ * Process a set-1 scancode in producer context.
+ *
+ * Both the PS/2 IRQ and the xHCI polling driver call this.  It performs no
+ * translation, state mutation, listener dispatch, or UI work; it only puts
+ * the scancode in the bounded raw input ring with its source tag.
  */
-void keyboard_process_scancode(int scancode) {
-    g_ch = 0;
-    
-    // Handle extended scancode prefix (E0)
-    if (scancode == 0xE0) {
-        g_extended = TRUE;
-        return;  // Wait for next scancode
-    }
-    
-    // Handle extended keys
-    if (g_extended) {
-        g_extended = FALSE;
-        if (!(scancode & 0x80)) {  // Key press, not release
-            char special = 0;
-            if (scancode == 0x5B || scancode == 0x5C) {
-                special = KB_KEY_WIN;
-            } else if (scancode == 0x48) {
-                special = KB_KEY_UP;
-            } else if (scancode == 0x50) {
-                special = KB_KEY_DOWN;
-            } else if (scancode == 0x4B) {
-                special = KB_KEY_LEFT;
-            } else if (scancode == 0x4D) {
-                special = KB_KEY_RIGHT;
-            }
-            if (special) {
-                g_ch = special;
-                kb_enqueue(special);
-                if (is_desktop_mode()) {
-                    desktop_handle_key(special);
-                }
-            }
-        }
+void keyboard_process_scancode_source(int scancode, input_source_t source) {
+    if (scancode <= 0 || scancode > 0xFF) {
         return;
     }
-    
-    if (scancode & 0x80) {
-        // Key released
-        if (scancode == (SCAN_CODE_KEY_LEFT_SHIFT | 0x80)) {
-            g_shift_pressed = FALSE;
-        } else if (scancode == (SCAN_CODE_KEY_ALT | 0x80)) {
-            g_alt_pressed = FALSE;
-        } else if (scancode == (SCAN_CODE_KEY_CTRL | 0x80)) {
-            g_ctrl_pressed = FALSE;
-        }
-    } else {
-        // Key pressed
-        switch(scancode) {
-            case SCAN_CODE_KEY_CAPS_LOCK:
-                g_caps_lock = !g_caps_lock;
-                break;
+    (void)input_queue_enqueue_key(source, (sint32)scancode);
+}
 
-            case SCAN_CODE_KEY_LEFT_SHIFT:
-                g_shift_pressed = TRUE;
-                break;
-
-            case SCAN_CODE_KEY_ALT:
-                g_alt_pressed = TRUE;
-                break;
-
-            case SCAN_CODE_KEY_CTRL:
-                g_ctrl_pressed = TRUE;
-                break;
-
-            case 0x3B:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F1);
-                break;
-
-            case 0x3C:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F2);
-                break;
-
-            case 0x3D:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F3);
-                break;
-
-            case 0x3E:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F4);
-                break;
-
-            case 0x3F:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F5);
-                break;
-
-            case 0x44:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F10);
-                break;
-
-            case 0x58:
-                if (is_desktop_mode()) desktop_handle_key(KB_KEY_F12);
-                break;
-
-            case 0x0F:
-                if (is_desktop_mode()) {
-                    if (g_alt_pressed) {
-                        desktop_handle_key(KB_KEY_TAB);
-                    } else {
-                        desktop_handle_key('\t');
-                    }
-                }
-                break;
-
-            default:
-                g_ch = g_scan_code_chars[scancode];
-                if (g_caps_lock) {
-                    if (isalpha(g_ch)) {
-                        g_ch = upper(g_ch);
-                    }
-                }
-                if (g_shift_pressed) {
-                    g_ch = alternate_chars(g_ch);
-                }
-                
-                // Handle Ctrl+Key combinations
-                if (g_ctrl_pressed && g_ch != 0) {
-                    if (g_ch == 'c' || g_ch == 'C') {
-                        g_ch = KB_KEY_CTRL_C;
-                        kb_enqueue(KB_KEY_CTRL_C);
-                        return;
-                    }
-                    if (is_desktop_mode()) {
-                        if (g_ch == 'q' || g_ch == 'Q') desktop_handle_key(17);      // Ctrl+Q
-                        else if (g_ch == 'w' || g_ch == 'W') desktop_handle_key(23); // Ctrl+W
-                        else if (g_ch == 'n' || g_ch == 'N') desktop_handle_key(14); // Ctrl+N
-                        else if (g_ch == 'm' || g_ch == 'M') desktop_handle_key(13); // Ctrl+M
-                        else if (g_ch == 't' || g_ch == 'T') desktop_handle_key(20); // Ctrl+T
-                        else if (g_ch == 'r' || g_ch == 'R') desktop_handle_key(18); // Ctrl+R
-                        else if (g_ch == 'i' || g_ch == 'I') desktop_handle_key(9);  // Ctrl+I
-                    }
-                    return;
-                }
-                
-                // Global hotkeys remain available regardless of the active shell.
-                if (g_alt_pressed && g_ch != 0) {
-                    ux_handle_hotkey(g_ch);
-                }
-                else if (is_desktop_mode() && g_ch != 0) {
-                    desktop_handle_key(g_ch);
-                }
-
-                if (g_ch != 0) {
-                    kb_enqueue(g_ch);
-                }
-                break;
-        }
-    }
+void keyboard_process_scancode(int scancode) {
+    keyboard_process_scancode_source(scancode, INPUT_SOURCE_PS2);
 }
 
 void keyboard_init(void) {

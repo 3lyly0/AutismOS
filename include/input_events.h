@@ -35,6 +35,17 @@ typedef enum {
 } input_event_type_t;
 
 // ============================================================================
+// Input Source
+// ============================================================================
+
+typedef enum {
+    INPUT_SOURCE_NONE = 0,
+    INPUT_SOURCE_PS2,
+    INPUT_SOURCE_XHCI,
+    INPUT_SOURCE_SYNTHETIC
+} input_source_t;
+
+// ============================================================================
 // Key Codes
 // ============================================================================
 
@@ -73,6 +84,9 @@ typedef enum {
     KEY_CAPSLOCK = 0x3A,
     KEY_NUMLOCK = 0x45,
     KEY_SCROLLLOCK = 0x46,
+
+    KEY_LWIN = 0x5B,
+    KEY_RWIN = 0x5C,
 } keycode_t;
 
 // ============================================================================
@@ -92,6 +106,7 @@ typedef enum {
 
 typedef struct input_event {
     input_event_type_t type;
+    input_source_t source;     // Hardware/synthetic producer source
     uint32 timestamp;          // Ticks since boot
     
     // Union for different event data

@@ -66,9 +66,8 @@ void kernel_panic(const char* message) {
 void timer_interrupt_handler(REGISTERS* r) {
     (void)r;
     g_timer_ticks++;
-    
-    // Update input manager tick
-    input_tick();
+    /* Input timing state (input_tick) is advanced only from the main-loop
+     * input_pump(); never mutate input state or dispatch listeners here. */
 }
 
 /* =========================
@@ -319,8 +318,12 @@ void kmain(uint64_t magic, void* boot_info) {
     shm_init();
     input_init();
     
-    // Initialize the new input manager BEFORE mouse driver
+    // Initialize the new input manager BEFORE mouse driver and verify the
+    // raw queue, translation, modifier, and clamped-pointer contracts.
     input_manager_init();
+    if (input_selftest() != 0) {
+        kernel_panic("INPUT selftest failed");
+    }
     
     // Initialize theme system
     gfx_theme_init();
@@ -357,6 +360,7 @@ void kmain(uint64_t magic, void* boot_info) {
     for (;;) {
         usb_poll();
         usb_draw_status();
+        input_pump();
         desktop_draw();
         asm volatile("hlt");
         gui_pump();

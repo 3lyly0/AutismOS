@@ -667,6 +667,10 @@ static uint8 modifier_to_scancode(uint8 bit) {
     return 0;
 }
 
+static void xhci_key_scancode(int scancode) {
+    keyboard_process_scancode_source(scancode, INPUT_SOURCE_XHCI);
+}
+
 static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
     if (!d || d->state != DEV_READY) return;
 
@@ -678,9 +682,9 @@ static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
                 uint8 sc = modifier_to_scancode((uint8)bit);
                 if (sc) {
                     if (sc == 0x5B || sc == 0x5C) {
-                        keyboard_process_scancode(0xE0);
+                        xhci_key_scancode(0xE0);
                     }
-                    keyboard_process_scancode(now ? sc : (sc | 0x80));
+                    xhci_key_scancode(now ? sc : (sc | 0x80));
                 }
             }
         }
@@ -692,9 +696,9 @@ static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
                 if (sc) {
                     if (sc == 0x48 || sc == 0x50 || sc == 0x4B || sc == 0x4D ||
                         sc == 0x5B || sc == 0x5C) {
-                        keyboard_process_scancode(0xE0);
+                        xhci_key_scancode(0xE0);
                     }
-                    keyboard_process_scancode(sc | 0x80);
+                    xhci_key_scancode(sc | 0x80);
                 }
             }
         }
@@ -705,9 +709,9 @@ static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
                 if (sc) {
                     if (sc == 0x48 || sc == 0x50 || sc == 0x4B || sc == 0x4D ||
                         sc == 0x5B || sc == 0x5C) {
-                        keyboard_process_scancode(0xE0);
+                        xhci_key_scancode(0xE0);
                     }
-                    keyboard_process_scancode(sc);
+                    xhci_key_scancode(sc);
                 }
             }
         }
@@ -722,7 +726,9 @@ static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
         uint8 dy8 = (uint8)usb_dy_up;
         if (dx8 & 0x80) b0 |= 0x10;
         if (dy8 & 0x80) b0 |= 0x20;
-        mouse_process_report(b0, dx8, dy8);
+        sint32 wheel = (len >= 4) ? (sint32)(sint8)data[3] : 0;
+        mouse_process_report_with_wheel(b0, dx8, dy8, wheel,
+                                        INPUT_SOURCE_XHCI);
     }
 }
 

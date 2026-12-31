@@ -978,9 +978,51 @@ static void desktop_enqueue_key(char key) {
     }
 }
 
+static int desktop_key_is_special(keycode_t kc) {
+    switch (kc) {
+        case KEY_ESCAPE:
+        case KEY_TAB:
+        case KEY_F1:
+        case KEY_F2:
+        case KEY_F3:
+        case KEY_F4:
+        case KEY_F5:
+        case KEY_F6:
+        case KEY_F7:
+        case KEY_F8:
+        case KEY_F9:
+        case KEY_F10:
+        case KEY_F11:
+        case KEY_F12:
+        case KEY_UP:
+        case KEY_DOWN:
+        case KEY_LEFT:
+        case KEY_RIGHT:
+        case KEY_LWIN:
+        case KEY_RWIN:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Listener callbacks run only from the main-loop input_pump().  Translate
+ * normalized key events into the desktop's existing shortcut/character queue
+ * and invoke global hotkeys here, never from an IRQ producer. */
 static void desktop_input_handler(const input_event_t* event, void* user_data) {
     (void)user_data;
-    if (!event || !g_desktop_mode) return;
+    if (!event) return;
+
+    if (event->type == INPUT_EVENT_KEY_PRESS) {
+        keycode_t kc = event->data.key.keycode;
+        char ch = event->data.key.character;
+        if (event->data.key.alt && ch != 0 && !desktop_key_is_special(kc)) {
+            ux_handle_hotkey(ch);
+            return;
+        }
+    }
+
+    if (!g_desktop_mode) return;
 
     switch (event->type) {
         case INPUT_EVENT_MOUSE_MOVE:
@@ -1003,8 +1045,9 @@ static void desktop_input_handler(const input_event_t* event, void* user_data) {
                 g_theme_cycle_pending = 1;
             } else if (kc == KEY_ESCAPE) {
                 desktop_enqueue_key(27);
-            } else if (kc == KEY_TAB && event->data.key.ctrl) {
-                desktop_enqueue_key(KB_KEY_TAB);
+            } else if (kc == KEY_TAB) {
+                desktop_enqueue_key(event->data.key.character ?
+                                    event->data.key.character : '\t');
             } else if (event->data.key.character) {
                 desktop_enqueue_key(event->data.key.character);
             }

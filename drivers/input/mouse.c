@@ -1,6 +1,7 @@
 #include "types.h"
 #include "mouse.h"
 #include "input_manager.h"
+#include "input_queue.h"
 #include "io_ports.h"
 #include "isr.h"
 #include "8259_pic.h"
@@ -121,24 +122,26 @@ void mouse_handler(REGISTERS* r __attribute__((unused))) {
 }
 
 /*
- * Process one assembled PS/2-style mouse report (buttons byte, dx, dy).
+ * Process one assembled PS/2-style mouse report (buttons byte, dx, dy, wheel).
  * Shared by the PS/2 aux IRQ path and the USB HID mouse driver.
  * bit 3 of b0 must be set (callers OR it in for USB reports).
- * dy8 is positive-up; input_manager consumes screen-space deltas (down positive).
+ * dy8 is positive-up; the main-loop input manager consumes screen-space
+ * deltas (down positive).  This producer path only decodes and enqueues a raw
+ * report tagged with its source; no state or listeners are touched here.
  */
-void mouse_process_report(uint8 b0, uint8 dx8, uint8 dy8) {
+void mouse_process_report_with_wheel(uint8 b0, uint8 dx8, uint8 dy8,
+                                     sint32 wheel, input_source_t source) {
     // Validate packet: bit 3 of first byte should always be set
     if (!(b0 & MOUSE_PACKET_ALWAYS_1)) {
         return;
     }
-    
+
     // Ignore overflow packets (mouse moved too fast)
     if (b0 & (MOUSE_PACKET_X_OVERFLOW | MOUSE_PACKET_Y_OVERFLOW)) {
         return;
     }
-    
-    // Extract button state
-    mouse_button_t buttons = MOUSE_BUTTON_NONE;
+
+    uint32 buttons = 0;
     if (b0 & MOUSE_PACKET_LEFT_BTN) {
         buttons |= MOUSE_BUTTON_LEFT;
     }
@@ -148,58 +151,32 @@ void mouse_process_report(uint8 b0, uint8 dx8, uint8 dy8) {
     if (b0 & MOUSE_PACKET_MIDDLE_BTN) {
         buttons |= MOUSE_BUTTON_MIDDLE;
     }
-    
-    // Extract movement deltas (signed values)
+
     sint32 dx = dx8;
     sint32 dy = dy8;
-    
-    // Apply sign extension
     if (b0 & MOUSE_PACKET_X_SIGN) {
-        dx |= 0xFFFFFF00;  // Sign extend to 32-bit
+        dx |= 0xFFFFFF00;
     }
     if (b0 & MOUSE_PACKET_Y_SIGN) {
         dy |= 0xFFFFFF00;
     }
-    
-    // Clamp large movements (prevents jumps)
+
     if (dx > 127) dx = 127;
     if (dx < -127) dx = -127;
     if (dy > 127) dy = 127;
     if (dy < -127) dy = -127;
-    
-    // Get previous button state for change detection
-    static mouse_button_t prev_buttons = MOUSE_BUTTON_NONE;
-    
-    // Detect button changes and post events
-    mouse_button_t pressed = buttons & ~prev_buttons;
-    mouse_button_t released = prev_buttons & ~buttons;
-    
-    if (pressed & MOUSE_BUTTON_LEFT) {
-        input_post_mouse_button(MOUSE_BUTTON_LEFT, 1);
-    }
-    if (released & MOUSE_BUTTON_LEFT) {
-        input_post_mouse_button(MOUSE_BUTTON_LEFT, 0);
-    }
-    if (pressed & MOUSE_BUTTON_RIGHT) {
-        input_post_mouse_button(MOUSE_BUTTON_RIGHT, 1);
-    }
-    if (released & MOUSE_BUTTON_RIGHT) {
-        input_post_mouse_button(MOUSE_BUTTON_RIGHT, 0);
-    }
-    if (pressed & MOUSE_BUTTON_MIDDLE) {
-        input_post_mouse_button(MOUSE_BUTTON_MIDDLE, 1);
-    }
-    if (released & MOUSE_BUTTON_MIDDLE) {
-        input_post_mouse_button(MOUSE_BUTTON_MIDDLE, 0);
-    }
-    
-    prev_buttons = buttons;
-    
-    // Post movement event (only if there's actual movement)
-    if (dx != 0 || dy != 0) {
-        // Protocol dy is positive-up; screen Y grows downward.
-        input_post_mouse_move(dx, -dy);
-    }
+
+    // Protocol dy is positive-up; screen Y grows downward.
+    (void)input_queue_enqueue_mouse(source, dx, -dy, buttons, wheel);
+}
+
+void mouse_process_report_source(uint8 b0, uint8 dx8, uint8 dy8,
+                                 input_source_t source) {
+    mouse_process_report_with_wheel(b0, dx8, dy8, 0, source);
+}
+
+void mouse_process_report(uint8 b0, uint8 dx8, uint8 dy8) {
+    mouse_process_report_with_wheel(b0, dx8, dy8, 0, INPUT_SOURCE_PS2);
 }
 
 // ============================================================================

@@ -288,6 +288,16 @@ def run_script(qmp, serial, proc, script_path, out_dir, timeout):
                 serial.poll()
                 if needle not in serial.text:
                     raise RuntimeError(f"missing serial text: {needle}")
+            elif cmd == "expect-count":
+                if len(parts) < 3:
+                    raise RuntimeError("expect-count needs a count and text")
+                want = int(parts[1])
+                needle = " ".join(parts[2:])
+                serial.poll()
+                got = serial.text.count(needle)
+                if got != want:
+                    raise RuntimeError(
+                        f"expected {want} occurrences of {needle!r}, got {got}")
             elif cmd == "expect-clean":
                 serial.poll()
                 bad = ["KERNEL PANIC", "PAGE FAULT", "kheap: corruption",

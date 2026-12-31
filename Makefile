@@ -39,7 +39,7 @@ ISO_DIR=isodir
 OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/load_idt.o $(BUILD)/exception.o $(BUILD)/irq.o $(BUILD)/syscall.o $(BUILD)/user_program_asm.o\
 		$(BUILD)/io_ports.o $(BUILD)/string.o $(BUILD)/gdt.o $(BUILD)/idt.o $(BUILD)/isr.o $(BUILD)/8259_pic.o $(BUILD)/pci.o\
-		$(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/mouse_smooth.o $(BUILD)/input_manager.o $(BUILD)/memory.o $(BUILD)/kheap.o $(BUILD)/pmm.o $(BUILD)/vmm.o $(BUILD)/scheduler.o $(BUILD)/task.o $(BUILD)/process.o $(BUILD)/ipc.o $(BUILD)/shm.o\
+		$(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/mouse_smooth.o $(BUILD)/input_manager.o $(BUILD)/input_queue.o $(BUILD)/memory.o $(BUILD)/kheap.o $(BUILD)/pmm.o $(BUILD)/vmm.o $(BUILD)/scheduler.o $(BUILD)/task.o $(BUILD)/process.o $(BUILD)/ipc.o $(BUILD)/shm.o\
 		$(BUILD)/input.o\
 		$(BUILD)/rtl8139.o $(BUILD)/ethernet.o $(BUILD)/arp.o $(BUILD)/ip.o $(BUILD)/icmp.o $(BUILD)/tcp.o\
 		$(BUILD)/syscall_c.o $(BUILD)/usermode.o $(BUILD)/ux.o $(BUILD)/desktop.o $(BUILD)/kernel.o\
@@ -223,9 +223,12 @@ $(BUILD)/mouse_smooth.o : $(DRIVERS)/input/mouse_smooth.c
 $(BUILD)/input.o : $(DRIVERS)/input/input.c
 	$(CC) $(CC_FLAGS) -c $(DRIVERS)/input/input.c -o $(BUILD)/input.o
 
-# Kernel input manager
+# Kernel input manager and IRQ-safe raw queue
 $(BUILD)/input_manager.o : $(KERNEL)/input/input_manager.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/input/input_manager.c -o $(BUILD)/input_manager.o
+
+$(BUILD)/input_queue.o : $(KERNEL)/input/input_queue.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/input/input_queue.c -o $(BUILD)/input_queue.o
 
 # Video drivers
 $(BUILD)/video.o : $(DRIVERS)/video/video.c

@@ -1,6 +1,8 @@
 #ifndef KEYBOARD_H
 #define KEYBOARD_H
 
+#include "input_events.h"
+
 #define KEYBOARD_DATA_PORT      0x60
 #define KEYBOARD_STATUS_PORT    0x64
 #define KEYBOARD_COMMAND_PORT   0x64
@@ -108,6 +110,8 @@
 
 void keyboard_init(void);
 void keyboard_process_scancode(int scancode);   /* shared PS/2 + USB HID entry */
+void keyboard_process_scancode_source(int scancode, input_source_t source);
+void keyboard_enqueue_char(char ch);            /* main-loop translated chars */
 char kb_getchar(void);
 int kb_has_char(void);
 int readline_buf(char* buffer, int max_len, const char* prompt);

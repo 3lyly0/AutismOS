@@ -1,0 +1,19 @@
+# Step 5.6 verification: normalized PS/2 keyboard/mouse input stream.
+wait INPUT: selftest PASS
+wait GUI: widget selftest PASS
+sleep 300
+move 40 20
+sleep 250
+click left
+sleep 250
+key a
+sleep 250
+# One non-duplicated event per report, native 1280x800 coordinates.
+expect-count 1 [input] source=PS2 mouse move x=680 y=420 dx=40 dy=20 buttons=0
+expect-count 1 [input] source=PS2 mouse press x=680 y=420 button=1 buttons=1
+expect-count 1 [input] source=PS2 mouse release x=680 y=420 button=1 buttons=0
+expect-count 1 [input] source=PS2 key press code=30 char=97 shift=0 ctrl=0 alt=0 caps=0
+expect-count 1 [input] source=PS2 key release code=30 char=0 shift=0 ctrl=0 alt=0 caps=0
+expect-count 5 [input] source=PS2
+expect-count 0 [input] source=XHCI
+expect-clean
