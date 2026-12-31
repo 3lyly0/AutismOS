@@ -25,7 +25,8 @@
 #include "shm.h"
 #include "input.h"
 #include "input_manager.h"
-#include "theme.h"
+#include "gfx_theme.h"
+#include "gfx_widget.h"
 #include "ux.h"
 #include "desktop.h"
 #include "mouse.h"
@@ -322,7 +323,7 @@ void kmain(uint64_t magic, void* boot_info) {
     input_manager_init();
     
     // Initialize theme system
-    theme_init();
+    gfx_theme_init();
     
     // Initialize PS/2 mouse driver (posts events to input_manager)
     mouse_init();
@@ -340,6 +341,11 @@ void kmain(uint64_t magic, void* boot_info) {
      * desktop frames begin). */
     if (gfx_compositor_available() && gfx_compositor_selftest() != 0) {
         kernel_panic("GUI damage selftest failed");
+    }
+
+    /* Retained widget/event toolkit selftest (offscreen; logs PASS). */
+    if (gfx_widget_selftest() != 0) {
+        kernel_panic("GUI widget selftest failed");
     }
 
     asm volatile("sti");

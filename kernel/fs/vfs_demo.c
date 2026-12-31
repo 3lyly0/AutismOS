@@ -1,5 +1,7 @@
 #include "vfs.h"
 #include "graphics.h"
+#include "gfx.h"
+#include "gfx_theme.h"
 #include "string.h"
 #include "video.h"
 
@@ -370,38 +372,75 @@ int vfs_boot_demo(void) {
     return VFS_OK;
 }
 
+uint32_t vfs_demo_get_line_count(void) {
+    return g_demo_ready ? g_demo_line_count : 0u;
+}
+
+const char *vfs_demo_get_line(uint32_t index) {
+    if (!g_demo_ready || index >= g_demo_line_count ||
+        index >= VFS_DEMO_LINES)
+        return "";
+    return g_demo_lines[index];
+}
+
+uint8_t vfs_demo_get_status(void) {
+    return g_demo_status;
+}
+
 void vfs_demo_draw_overlay(void) {
     if (!g_demo_ready || g_demo_line_count == 0)
         return;
+    gfx_surface_t *s = graphics_get_target();
+    if (!s || !s->pixels)
+        return;
+    const gfx_theme_t *theme = gfx_theme_get();
+    if (!theme)
+        return;
 
-    uint32_t max_len = 0;
+    gfx_layout_t layout;
+    gfx_theme_layout(s->width, s->height, &layout);
+    uint32_t pad = layout.padding;
+    uint32_t lh = layout.line_height ? layout.line_height : 12u;
+    uint32_t scale = layout.font_scale ? layout.font_scale : 1u;
+
+    uint32_t max_w = 0;
     for (uint32_t i = 0; i < g_demo_line_count; i++) {
-        size_t len = strlen(g_demo_lines[i]);
-        if ((uint32_t)len > max_len)
-            max_len = (uint32_t)len;
+        uint32_t tw = gfx_text_width(g_demo_lines[i], scale);
+        if (tw > max_w)
+            max_w = tw;
     }
-    uint32_t w = 12u + max_len * 6u;
-    if (w > 180u)
-        w = 180u;
-    if (w < 120u)
-        w = 120u;
-    uint32_t h = 8u + g_demo_line_count * 10u;
-    const uint32_t x = 6u;
-    const uint32_t y = 28u;
+    uint32_t w = max_w + pad * 2u;
+    uint32_t h = g_demo_line_count * lh + pad * 2u;
+    uint32_t margin = layout.display_margin ? layout.display_margin : 8u;
+    uint32_t x = margin;
+    uint32_t y = margin * 2u;
+    if (w > s->width)
+        w = s->width;
+    if (h > s->height)
+        h = s->height;
 
-    draw_filled_rect(x, y, w, h, COLOR_BLACK);
-    draw_rect(x, y, w, h, COLOR_LIGHT_CYAN);
+    gfx_fill(s, gfx_rect_make((sint32)x, (sint32)y, w, h),
+             theme->colors.background);
+    gfx_stroke_rect(s, gfx_rect_make((sint32)x, (sint32)y, w, h),
+                    theme->colors.border);
 
+    gfx_rect_t clip = gfx_rect_make((sint32)(x + pad),
+                                    (sint32)(y + pad),
+                                    w > pad * 2u ? w - pad * 2u : w,
+                                    h > pad * 2u ? h - pad * 2u : h);
     for (uint32_t i = 0; i < g_demo_line_count; i++) {
-        uint8_t color = COLOR_WHITE;
+        gfx_color_t color = theme->colors.text;
         if (i == 0) {
             if (g_demo_status == 1u)
-                color = COLOR_LIGHT_GREEN;
+                color = theme->colors.success;
             else if (g_demo_status == 2u)
-                color = COLOR_LIGHT_RED;
+                color = theme->colors.error;
             else if (g_demo_status == 3u)
-                color = COLOR_YELLOW;
+                color = theme->colors.warning;
         }
-        draw_text(x + 6u, y + 4u + i * 10u, g_demo_lines[i], color);
+        gfx_text_clipped(s, clip,
+                         (sint32)(x + pad),
+                         (sint32)(y + pad + i * lh),
+                         g_demo_lines[i], color, scale);
     }
 }

@@ -50,7 +50,8 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/vfs.o $(BUILD)/blockdev.o $(BUILD)/ramdisk.o $(BUILD)/fat.o $(BUILD)/vfs_demo.o \
 		$(BUILD)/gfx_surface.o $(BUILD)/gfx_raster.o $(BUILD)/gfx_font.o $(BUILD)/gfx_selftest.o \
 		$(BUILD)/gfx_alloc.o $(BUILD)/gfx_display.o $(BUILD)/gfx_scene.o \
-		$(BUILD)/gfx_compositor.o $(BUILD)/gfx_frame.o
+		$(BUILD)/gfx_compositor.o $(BUILD)/gfx_frame.o \
+		$(BUILD)/gfx_theme.o $(BUILD)/gfx_widget.o $(BUILD)/gfx_event.o
 
 
 .PHONY: all clean probe64
@@ -135,6 +136,15 @@ $(BUILD)/gfx_compositor.o : $(KERNEL)/gui/gfx_compositor.c
 
 $(BUILD)/gfx_frame.o : $(KERNEL)/gui/gfx_frame.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_frame.c -o $(BUILD)/gfx_frame.o
+
+$(BUILD)/gfx_theme.o : $(KERNEL)/gui/gfx_theme.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_theme.c -o $(BUILD)/gfx_theme.o
+
+$(BUILD)/gfx_widget.o : $(KERNEL)/gui/gfx_widget.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_widget.c -o $(BUILD)/gfx_widget.o
+
+$(BUILD)/gfx_event.o : $(KERNEL)/gui/gfx_event.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/gui/gfx_event.c -o $(BUILD)/gfx_event.o
 
 $(BUILD)/memory.o : $(KERNEL)/core/memory.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/memory.c -o $(BUILD)/memory.o

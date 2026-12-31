@@ -1,0 +1,36 @@
+# Step 5.5 verification: runtime F2 theme cycling through all built-in themes.
+wait GUI: widget selftest PASS
+sleep 300
+shot theme-dark.ppm
+assert-pixel theme-dark.ppm 0 0 10141e
+assert-pixel theme-dark.ppm 100 100 10141e
+key f2
+wait [gui] theme=default-light
+sleep 300
+shot theme-light.ppm
+assert-pixel theme-light.ppm 0 0 e8ecf4
+assert-pixel theme-light.ppm 100 100 e8ecf4
+key f2
+wait [gui] theme=high-contrast
+sleep 300
+shot theme-contrast.ppm
+assert-pixel theme-contrast.ppm 0 0 000000
+assert-pixel theme-contrast.ppm 100 100 000000
+key f2
+wait [gui] theme=default-dark
+sleep 300
+shot theme-dark-again.ppm
+assert-pixel theme-dark-again.ppm 0 0 10141e
+assert-pixel theme-dark-again.ppm 100 100 10141e
+# Desktop chrome remains usable after the migration: open and close the launcher
+# from the keyboard and verify the menu panel paints its themed titlebar.
+key meta_l
+sleep 300
+shot menu-open.ppm
+assert-pixel menu-open.ppm 220 680 2d4b82
+key esc
+sleep 300
+shot menu-closed.ppm
+assert-pixel menu-closed.ppm 220 680 50aaff
+expect [gui] frame=
+expect-clean

@@ -139,7 +139,12 @@ int vfs_selftest(void);
  */
 int vfs_boot_demo(void);
 
-/* Draw the cached VFS demo status panel (called from desktop_draw()). */
+/* Cached VFS demo status lines for retained widget-based overlays. */
+uint32_t vfs_demo_get_line_count(void);
+const char *vfs_demo_get_line(uint32_t index);
+uint8_t vfs_demo_get_status(void);
+
+/* Draw the cached VFS demo status panel using gfx primitives. */
 void vfs_demo_draw_overlay(void);
 
 #endif /* VFS_H */
