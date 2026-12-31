@@ -1,0 +1,142 @@
+# Step 5.8 verification: retained-surface window manager on the compositor.
+wait WM: selftest PASS
+wait GUI: widget selftest PASS
+sleep 500
+
+# F5 launches three overlapping callback-drawn windows (Alpha, Bravo, Charlie).
+key f5
+wait [wm] demo-launch count=3
+sleep 500
+expect [wm] create id=1 title=Alpha
+expect [wm] create id=2 title=Bravo
+expect [wm] create id=3 title=Charlie
+expect [wm] focus id=3
+shot wm-launch.ppm
+
+# Overlapping client content and native 1 px chrome/titlebar.
+assert-pixel wm-launch.ppm 150 150 963232
+assert-pixel wm-launch.ppm 400 250 328c46
+assert-pixel wm-launch.ppm 800 450 325aaa
+assert-pixel wm-launch.ppm 800 300 2d4b82
+assert-pixel wm-launch.ppm 500 85 282e3c
+assert-pixel wm-launch.ppm 563 450 50aaff
+assert-pixel wm-launch.ppm 564 450 325aaa
+assert-pixel wm-launch.ppm 100 100 10141e
+
+# Move pointer to Charlie's titlebar and drag it left/down across Bravo.
+move 60 -48
+sleep 100
+move 0 -48
+sleep 250
+drag left -250 140 5
+sleep 500
+expect [wm] drag-start id=3 region=titlebar
+expect [wm] move id=3 x=313 y=432
+expect [wm] drag-end id=3
+shot wm-dragged.ppm
+assert-pixel wm-dragged.ppm 700 400 328c46
+assert-pixel wm-dragged.ppm 400 500 325aaa
+assert-pixel wm-dragged.ppm 313 500 50aaff
+assert-pixel wm-dragged.ppm 314 500 325aaa
+
+# Drag the bottom-right resize grip: inner client grows and old area stays clean.
+move 145 145
+sleep 100
+move 145 145
+sleep 250
+drag left 80 24 8
+sleep 500
+expect [wm] drag-start id=3 region=resize
+expect [wm] resize id=3 w=515 h=332
+expect [wm] drag-end id=3
+shot wm-resized.ppm
+assert-pixel wm-resized.ppm 800 700 325aaa
+assert-pixel wm-resized.ppm 827 600 50aaff
+assert-pixel wm-resized.ppm 600 763 50aaff
+
+# Maximize via the titlebar control button.
+move -22 -157
+sleep 100
+move 0 -157
+sleep 250
+click left
+sleep 500
+expect [wm] maximize id=3 x=4 y=4 w=1272 h=762
+shot wm-maximized.ppm
+assert-pixel wm-maximized.ppm 640 400 325aaa
+assert-pixel wm-maximized.ppm 1000 600 325aaa
+assert-pixel wm-maximized.ppm 640 10 2d4b82
+assert-pixel wm-maximized.ppm 4 400 50aaff
+
+# Double-click the titlebar to restore the saved geometry.
+move -98 -200
+sleep 100
+move 0 -229
+sleep 250
+doubleclick left
+sleep 500
+expect [wm] restore id=3 x=313 y=432 w=515 h=332
+shot wm-restored.ppm
+assert-pixel wm-restored.ppm 800 700 325aaa
+assert-pixel wm-restored.ppm 827 600 50aaff
+assert-pixel wm-restored.ppm 700 440 2d4b82
+assert-pixel wm-restored.ppm 1000 600 50aaff
+assert-pixel wm-restored.ppm 100 500 50aaff
+
+# Taskbar button minimizes the focused window, then restores it on a second click.
+move -137 0
+sleep 80
+move -137 0
+sleep 80
+move 0 110
+sleep 80
+move 0 110
+sleep 80
+move 0 110
+sleep 80
+move 0 110
+sleep 80
+move 0 110
+sleep 80
+move 0 110
+sleep 80
+move 0 110
+sleep 250
+click left
+sleep 500
+expect [wm] minimize id=3
+expect [wm] focus id=2
+shot wm-minimized.ppm
+assert-pixel wm-minimized.ppm 400 500 328c46
+assert-pixel wm-minimized.ppm 800 700 50aaff
+# Raising Bravo reorders the taskbar; Charlie's minimized button is now slot 1.
+move -134 0
+sleep 250
+click left
+sleep 500
+expect-count 3 [wm] restore id=3
+expect [wm] focus id=3
+shot wm-unminimized.ppm
+assert-pixel wm-unminimized.ppm 800 700 325aaa
+assert-pixel wm-unminimized.ppm 700 440 2d4b82
+
+# Close Charlie via the close control; underlying client content is restored.
+move 131 -114
+sleep 100
+move 131 -114
+sleep 100
+move 131 -113
+sleep 100
+move 131 0
+sleep 250
+click left
+sleep 500
+expect [wm] close id=3
+expect [wm] focus id=2
+shot wm-closed.ppm
+assert-pixel wm-closed.ppm 400 500 328c46
+assert-pixel wm-closed.ppm 800 700 50aaff
+assert-pixel wm-closed.ppm 500 600 50aaff
+assert-pixel wm-closed.ppm 700 400 328c46
+
+expect-clean

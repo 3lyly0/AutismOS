@@ -28,6 +28,7 @@
 #include "gfx_theme.h"
 #include "gfx_widget.h"
 #include "gfx_pointer.h"
+#include "wm.h"
 #include "ux.h"
 #include "desktop.h"
 #include "mouse.h"
@@ -328,6 +329,11 @@ void kmain(uint64_t magic, void* boot_info) {
     
     // Initialize theme system
     gfx_theme_init();
+
+    /* Retained-surface window manager selftest (offscreen; logs PASS). */
+    if (wm_selftest() != 0) {
+        kernel_panic("WM selftest failed");
+    }
     
     // Initialize PS/2 mouse driver (posts events to input_manager)
     mouse_init();

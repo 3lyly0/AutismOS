@@ -25,7 +25,6 @@
  * path in the desktop shell.
  */
 
-#define NATIVE_WIN_BASE_INDEX 3u
 #define VFS_OVERLAY_MAX_LINES 6u
 #define VFS_OVERLAY_MIN_W 120u
 
@@ -80,26 +79,9 @@ static desktop_chrome_t g_chrome = {
 };
 
 static desktop_t g_desktop;
-static uint32 next_window_id = 1;
 static volatile uint8 g_desktop_mode = 0;
 static volatile uint8 g_theme_cycle_pending = 0;
-
-typedef struct {
-    uint32 id;
-    gfx_surface_t surface;
-    gfx_damage_t damage;
-    uint32 node_id;
-    uint8 surface_valid;
-    uint8 dirty;
-    uint32 cached_w;
-    uint32 cached_h;
-    uint8 cached_focused;
-    uint8 cached_maximized;
-    uint32 cached_theme;
-    char cached_title[32];
-    gfx_window_controls_t controls;
-    gfx_widget_tree_t controls_tree;
-} native_window_res_t;
+static uint8 g_demo_pending = 0;
 
 static struct {
     uint8 active;
@@ -161,9 +143,12 @@ static struct {
     uint32 pause_label_node;
     gfx_label_t pause_widget;
     gfx_widget_tree_t pause_tree;
-
-    native_window_res_t windows[MAX_WINDOWS];
 } g_native;
+
+typedef struct {
+    gfx_color_t fill;
+    gfx_color_t accent;
+} native_demo_client_t;
 
 /* Pending desktop input.  Producers run in IRQ context and only enqueue;
  * desktop_native_reconcile() drains these in main-loop context. */
@@ -178,33 +163,28 @@ static volatile uint16 g_pending_key_tail = 0;
 // Forward Declarations (only for static functions)
 // ============================================================================
 
-static void desktop_cycle_focus(void);
-static void desktop_close_focused(void);
 static void desktop_toggle_launcher(void);
-static void desktop_bring_to_front(uint32 index);
 static void desktop_handle_key_impl(char key);
+static void desktop_launch_demo_windows(void);
 static int point_in_rect(sint32 x, sint32 y, sint32 rx, sint32 ry, sint32 rw, sint32 rh);
-static window_t* desktop_find_window_by_id(uint32 window_id);
 static void desktop_get_workspace_rect(rect_t* rect);
 static void desktop_mark_taskbar_dirty(void);
 static void desktop_mark_window_dirty(window_t* w);
-static native_window_res_t* native_find_window_res(uint32 id);
+static void desktop_wm_changed(void* user_data);
 static int native_shell_init(void);
 static void native_shell_fail(void);
-static void native_sync_windows(gfx_scene_t* scene);
 static void desktop_native_reconcile(void);
 static sint32 native_display_margin(void);
 static void native_recompute_layout(void);
+static void native_sync_wm_layout(void);
 static void native_init_widgets(void);
 static void native_layout_all_widgets(void);
-static void native_layout_window_controls(native_window_res_t* res, window_t* w);
 static void native_draw_wallpaper_surface(void);
 static void native_draw_taskbar_surface(void);
 static void native_draw_menu_surface(void);
 static void native_draw_vfs_surface(void);
 static void native_draw_usb_overlay_surface(void);
 static void native_draw_pause_label_surface(void);
-static void native_draw_window_surface(native_window_res_t* res, window_t* w);
 static void native_cursor_build(void);
 static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data);
 static void native_pointer_dispatch(const gfx_pointer_event_t* event,
@@ -216,16 +196,6 @@ static void native_pointer_dispatch(const gfx_pointer_event_t* event,
 
 static int point_in_rect(sint32 x, sint32 y, sint32 rx, sint32 ry, sint32 rw, sint32 rh) {
     return rw > 0 && rh > 0 && x >= rx && x < (rx + rw) && y >= ry && y < (ry + rh);
-}
-
-static window_t* desktop_find_window_by_id(uint32 window_id) {
-    if (window_id == 0) return NULL;
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        if (g_desktop.windows[i].id == window_id) {
-            return &g_desktop.windows[i];
-        }
-    }
-    return NULL;
 }
 
 static uint32 desktop_screen_width(void) {
@@ -272,51 +242,26 @@ static void desktop_mark_taskbar_dirty(void) {
 
 static void desktop_mark_window_dirty(window_t* w) {
     if (!w) return;
-    if (g_native.active) {
-        native_window_res_t* res = native_find_window_res(w->id);
-        if (res) {
-            res->dirty = 1;
-        }
+    if (wm_available()) {
+        wm_invalidate_client(w);
+        wm_invalidate_chrome(w);
     }
     g_desktop.needs_redraw = 1;
 }
 
-static void desktop_cycle_focus(void) {
-    if (g_desktop.window_count == 0) return;
-    if (g_desktop.focused_window == 0) {
-        desktop_focus_window(g_desktop.windows[g_desktop.window_count - 1].id);
-        return;
+static void desktop_wm_changed(void* user_data) {
+    (void)user_data;
+    g_desktop.window_count = wm_window_count();
+    g_desktop.focused_window = wm_focused_id();
+    if (g_native.active) {
+        g_native.taskbar_dirty = 1;
     }
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        if (g_desktop.windows[i].id == g_desktop.focused_window) {
-            if (i == 0) {
-                desktop_focus_window(g_desktop.windows[g_desktop.window_count - 1].id);
-            } else {
-                desktop_focus_window(g_desktop.windows[i - 1].id);
-            }
-            return;
-        }
-    }
-}
-
-static void desktop_close_focused(void) {
-    if (g_desktop.focused_window != 0) {
-        desktop_close_window(g_desktop.focused_window);
-    }
+    g_desktop.needs_redraw = 1;
 }
 
 static void desktop_toggle_launcher(void) {
     g_desktop.start_menu_open = !g_desktop.start_menu_open;
     desktop_mark_taskbar_dirty();
-}
-
-static void desktop_bring_to_front(uint32 index) {
-    if (index >= g_desktop.window_count || index == g_desktop.window_count - 1) return;
-    window_t moved = g_desktop.windows[index];
-    for (uint32 i = index; i + 1 < g_desktop.window_count; i++) {
-        g_desktop.windows[i] = g_desktop.windows[i + 1];
-    }
-    g_desktop.windows[g_desktop.window_count - 1] = moved;
 }
 // ============================================================================
 // Theme, Layout and Widget Trees
@@ -349,6 +294,16 @@ static void native_recompute_layout(void) {
     g_chrome.close_button_size = L->close_button_size ? L->close_button_size : 14u;
     g_chrome.resize_grip_size = L->resize_grip_size ? L->resize_grip_size : 12u;
     g_chrome.content_padding = L->content_padding ? L->content_padding : 8u;
+}
+
+static void native_sync_wm_layout(void) {
+    if (!wm_available()) return;
+    rect_t ws;
+    desktop_get_workspace_rect(&ws);
+    wm_set_workspace(ws.x, ws.y,
+                     ws.width > 0 ? (uint32)ws.width : 0u,
+                     ws.height > 0 ? (uint32)ws.height : 0u);
+    wm_set_layout(&g_native.layout);
 }
 
 static uint32 native_vfs_status_role(uint8 status) {
@@ -396,20 +351,6 @@ static void native_pause_measure(uint32* out_w, uint32* out_h) {
     if (out_h) *out_h = th + p * 2u;
 }
 
-static void native_window_control_action(gfx_widget_t* widget, uint32 action,
-                                         void* user_data) {
-    (void)widget;
-    native_window_res_t* res = (native_window_res_t*)user_data;
-    if (!res) return;
-    window_t* w = desktop_find_window_by_id(res->id);
-    if (!w) return;
-    if (action == GFX_WINDOW_CONTROL_CLOSE) {
-        desktop_close_window(res->id);
-    } else if (action == GFX_WINDOW_CONTROL_MAXIMIZE) {
-        desktop_toggle_maximize(w);
-    }
-}
-
 static void native_taskbar_start_activate(gfx_widget_t* widget, void* user_data) {
     (void)widget;
     (void)user_data;
@@ -424,7 +365,7 @@ static void native_taskbar_window_activate(gfx_widget_t* widget, void* user_data
     if (slot >= MAX_WINDOWS) return;
     uint32 window_id = g_native.taskbar_button_ids[slot];
     if (window_id != 0) {
-        desktop_focus_window(window_id);
+        wm_taskbar_activate(window_id);
     }
 }
 
@@ -484,7 +425,10 @@ static void native_layout_taskbar_tree(void) {
     if (start_h > th) start_h = th;
     uint32 start_y = th > start_h ? (th - start_h) / 2u : 0u;
     uint32 scale = L->font_scale ? L->font_scale : 1u;
-    uint32 status_w = gfx_text_width("GUI shell", scale) + pad * 2u;
+    const char* status_text = wm_status_text();
+    if (!status_text || !status_text[0]) status_text = "GUI shell";
+    gfx_label_set_text(&g_native.taskbar_status, status_text);
+    uint32 status_w = gfx_text_width(status_text, scale) + pad * 2u;
     uint32 status_x = sw > status_w + pad ? sw - status_w - pad : 0u;
 
     gfx_widget_set_bounds(&g_native.taskbar_start.base,
@@ -504,10 +448,11 @@ static void native_layout_taskbar_tree(void) {
     uint32 bw = L->taskbar_button_w ? L->taskbar_button_w : 128u;
     uint32 x = pad + start_w + spacing;
     uint32 right = status_x > spacing ? status_x - spacing : 0u;
+    uint32 count = wm_window_count();
     for (uint32 i = 0; i < MAX_WINDOWS; i++) {
         gfx_button_t* btn = &g_native.taskbar_buttons[i];
-        if (i < g_desktop.window_count && bw > 0 && x + bw <= right) {
-            window_t* win = &g_desktop.windows[i];
+        window_t* win = i < count ? wm_window_by_index(i) : NULL;
+        if (win && bw > 0 && x + bw <= right) {
             gfx_button_set_text(btn, win->title);
             gfx_widget_set_bounds(&btn->base,
                                   gfx_rect_make((sint32)x, (sint32)start_y,
@@ -847,91 +792,7 @@ static void native_draw_pause_label_surface(void) {
                          gfx_theme_get(), &g_native.layout);
 }
 
-static void native_draw_window_surface(native_window_res_t* res, window_t* w) {
-    if (!res || !w) return;
-    gfx_surface_t* s = &res->surface;
-    if (!s->pixels) return;
-    if (s->damage != &res->damage) {
-        gfx_surface_attach_damage(s, &res->damage);
-    }
-    native_clear_transparent(s);
-    const gfx_theme_t* theme = gfx_theme_get();
-    const gfx_layout_t* L = &g_native.layout;
-    uint32 ww = w->width;
-    uint32 wh = w->height;
 
-    uint32 shadow = g_chrome.shadow_size;
-    if (shadow > 0) {
-        gfx_fill(s, gfx_rect_make((sint32)shadow, (sint32)shadow, ww, wh),
-                 GFX_ARGB(0x60, 0, 0, 0));
-    }
-    gfx_fill(s, gfx_rect_make(0, 0, ww, wh), theme->colors.surface);
-
-    uint32 titlebar = g_chrome.titlebar_height;
-    if (titlebar > wh) titlebar = wh;
-    if (titlebar > 0) {
-        gfx_fill(s, gfx_rect_make(0, 0, ww, titlebar),
-                 w->focused ? theme->colors.titlebar_active
-                            : theme->colors.titlebar_inactive);
-    }
-    gfx_stroke_rect(s, gfx_rect_make(0, 0, ww, wh),
-                    w->focused ? theme->colors.accent : theme->colors.border);
-    if (titlebar > 0) {
-        gfx_hline(s, 0, (sint32)titlebar - 1, ww, theme->colors.border);
-    }
-
-    uint32 scale = L->font_scale ? L->font_scale : 1u;
-    uint32 pad = L->padding ? L->padding : 8u;
-    uint32 size = g_chrome.close_button_size;
-    uint32 gap = L->controls_gap ? L->controls_gap : 4u;
-    uint32 reserved = size * 2u + gap * 2u + pad;
-    uint32 title_w = ww > reserved + pad ? ww - reserved - pad : 0u;
-    if (title_w > 0 && titlebar > 0) {
-        uint32 th = gfx_text_height(scale);
-        sint32 ty = titlebar > th ? (sint32)((titlebar - th) / 2u) : 0;
-        gfx_rect_t clip = gfx_rect_make((sint32)pad, 0, title_w, titlebar);
-        gfx_text_clipped(s, clip, (sint32)pad, ty, w->title,
-                         theme->colors.text, scale);
-    }
-
-    uint32 content_pad = g_chrome.content_padding;
-    sint32 cx = (sint32)content_pad;
-    sint32 cy = (sint32)(g_chrome.titlebar_height + content_pad);
-    uint32 cw = ww > content_pad * 2u ? ww - content_pad * 2u : 0u;
-    uint32 needed_h = g_chrome.titlebar_height + content_pad * 2u;
-    uint32 ch = wh > needed_h ? wh - needed_h : 0u;
-    if (cw > 0 && ch > 0) {
-        gfx_rect_t cr = gfx_rect_make(cx, cy, cw, ch);
-        gfx_fill(s, cr, theme->colors.background);
-        gfx_stroke_rect(s, cr, theme->colors.border);
-    }
-
-    if (w->draw_content) {
-        graphics_set_target(s, (sint32)w->x, (sint32)w->y);
-        w->draw_content(w);
-        graphics_reset_target();
-        gfx_surface_reset_clip(s);
-    }
-
-    uint32 grip = g_chrome.resize_grip_size;
-    uint32 gp = L->padding_small ? L->padding_small : 4u;
-    if ((w->flags & WINDOW_FLAG_RESIZABLE) && grip > 1u &&
-        ww > grip + gp && wh > grip + gp) {
-        sint32 gx = (sint32)(ww - grip - gp);
-        sint32 gy = (sint32)(wh - grip - gp);
-        uint32 step = grip / 4u;
-        if (step < 1u) step = 1u;
-        for (uint32 i = 0; i < 4u; i++) {
-            sint32 off = (sint32)(i * step);
-            gfx_line(s, gx + off, gy + (sint32)grip - 1,
-                     gx + (sint32)grip - 1, gy + off,
-                     theme->colors.border);
-        }
-    }
-
-    native_layout_window_controls(res, w);
-    gfx_widget_tree_draw(&res->controls_tree, s, theme, L);
-}
 // ============================================================================
 // Input Queuing and Main-Loop Dispatch
 // ============================================================================
@@ -1007,15 +868,17 @@ static void desktop_input_handler(const input_event_t* event, void* user_data) {
         }
         case INPUT_EVENT_KEY_PRESS: {
             keycode_t kc = event->data.key.keycode;
+            char ch = event->data.key.character;
             if (kc == KEY_F2) {
                 g_theme_cycle_pending = 1;
+            } else if (kc == KEY_F5 || ch == KB_KEY_F5) {
+                g_demo_pending = 1;
             } else if (kc == KEY_ESCAPE) {
                 desktop_enqueue_key(27);
             } else if (kc == KEY_TAB) {
-                desktop_enqueue_key(event->data.key.character ?
-                                    event->data.key.character : '\t');
-            } else if (event->data.key.character) {
-                desktop_enqueue_key(event->data.key.character);
+                desktop_enqueue_key(ch ? ch : '\t');
+            } else if (ch) {
+                desktop_enqueue_key(ch);
             }
             g_desktop.needs_redraw = 1;
             break;
@@ -1038,17 +901,20 @@ static void desktop_handle_key_impl(char key) {
         return;
     }
     if (key == KB_KEY_TAB || key == (char)0x88 || key == '\t') {
-        desktop_cycle_focus();
+        wm_cycle_focus(0);
         desktop_set_dirty();
         return;
     }
     if (key == (char)0x81) {
-        desktop_close_focused();
+        uint32 focused_id = wm_focused_id();
+        if (focused_id != 0) {
+            (void)wm_close_window(focused_id);
+        }
+        desktop_set_dirty();
         return;
     }
     window_t* focused = desktop_get_focused();
-    if (focused && focused->handle_key) {
-        focused->handle_key(focused, key);
+    if (focused && wm_dispatch_key(focused, key)) {
         desktop_mark_window_dirty(focused);
     }
 }
@@ -1082,21 +948,6 @@ static int native_dispatch_menu_event(uint32 type, sint32 sx, sint32 sy,
     int handled = gfx_widget_tree_dispatch(&g_native.menu_tree, &ev);
     if (handled || old_hover != g_native.menu_tree.hovered) {
         g_native.menu_dirty = 1;
-    }
-    return handled;
-}
-
-static int native_dispatch_controls_event(native_window_res_t* res,
-                                          window_t* w, uint32 type,
-                                          sint32 sx, sint32 sy,
-                                          uint32 buttons) {
-    if (!res || !w || !res->surface_valid) return 0;
-    gfx_event_t ev;
-    gfx_event_init_pointer(&ev, type, sx - (sint32)w->x,
-                           sy - (sint32)w->y, buttons, 0);
-    int handled = gfx_widget_tree_dispatch(&res->controls_tree, &ev);
-    if (handled) {
-        res->dirty = 1;
     }
     return handled;
 }
@@ -1166,82 +1017,28 @@ static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data) {
     uint32 tb = native_taskbar_target_at(x, y);
     if (tb) return tb;
 
-    for (sint32 i = (sint32)g_desktop.window_count - 1; i >= 0; i--) {
-        window_t* w = &g_desktop.windows[i];
-        desktop_hit_region_t hit = desktop_hit_test_window(w, x, y);
+    uint32 win_id = 0;
+    uint32 win_gen = 0;
+    wm_hit_region_t hit = wm_hit_test(x, y, &win_id, &win_gen);
+    (void)win_gen;
+    if (win_id != 0) {
         switch (hit) {
-            case DESKTOP_HIT_CLOSE:
-                return native_target_make(PTR_TARGET_WINDOW_CLOSE, w->id);
-            case DESKTOP_HIT_MAXIMIZE:
-                return native_target_make(PTR_TARGET_WINDOW_MAXIMIZE, w->id);
-            case DESKTOP_HIT_TITLEBAR:
-                return native_target_make(PTR_TARGET_WINDOW_TITLEBAR, w->id);
-            case DESKTOP_HIT_RESIZE:
-                return native_target_make(PTR_TARGET_WINDOW_RESIZE, w->id);
-            case DESKTOP_HIT_CLIENT:
-                return native_target_make(PTR_TARGET_WINDOW_CLIENT, w->id);
-            case DESKTOP_HIT_NONE:
+            case WM_HIT_CLOSE:
+                return native_target_make(PTR_TARGET_WINDOW_CLOSE, win_id);
+            case WM_HIT_MAXIMIZE:
+                return native_target_make(PTR_TARGET_WINDOW_MAXIMIZE, win_id);
+            case WM_HIT_TITLEBAR:
+                return native_target_make(PTR_TARGET_WINDOW_TITLEBAR, win_id);
+            case WM_HIT_RESIZE:
+                return native_target_make(PTR_TARGET_WINDOW_RESIZE, win_id);
+            case WM_HIT_CLIENT:
+                return native_target_make(PTR_TARGET_WINDOW_CLIENT, win_id);
+            case WM_HIT_NONE:
             default:
                 break;
         }
     }
     return native_target_make(PTR_TARGET_WALLPAPER, 1u);
-}
-
-static window_t* native_topmost_window_at(sint32 x, sint32 y) {
-    for (sint32 i = (sint32)g_desktop.window_count - 1; i >= 0; i--) {
-        window_t* w = &g_desktop.windows[i];
-        if (!w->visible) continue;
-        if (point_in_rect(x, y, (sint32)w->x, (sint32)w->y,
-                          (sint32)w->width, (sint32)w->height)) {
-            return w;
-        }
-    }
-    return NULL;
-}
-
-static void native_update_controls_hover(sint32 sx, sint32 sy) {
-    window_t* top = native_topmost_window_at(sx, sy);
-    for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-        native_window_res_t* res = &g_native.windows[i];
-        if (res->id == 0) continue;
-        window_t* w = desktop_find_window_by_id(res->id);
-        if (!w) continue;
-        gfx_window_controls_t* c = &res->controls;
-        uint32 desired = GFX_WINDOW_CONTROL_NONE;
-        if (top && top->id == w->id) {
-            native_layout_window_controls(res, w);
-            sint32 lx = sx - (sint32)w->x;
-            sint32 ly = sy - (sint32)w->y;
-            if (lx >= 0 && ly >= 0 &&
-                (uint32)lx < w->width &&
-                (uint32)ly < g_chrome.titlebar_height) {
-                if (point_in_rect(lx, ly, c->close_rect.x, c->close_rect.y,
-                                  (sint32)c->close_rect.w,
-                                  (sint32)c->close_rect.h)) {
-                    desired = GFX_WINDOW_CONTROL_CLOSE;
-                } else if (point_in_rect(lx, ly, c->maximize_rect.x,
-                                         c->maximize_rect.y,
-                                         (sint32)c->maximize_rect.w,
-                                         (sint32)c->maximize_rect.h)) {
-                    desired = GFX_WINDOW_CONTROL_MAXIMIZE;
-                }
-            }
-        }
-        if (c->hover_action != desired) {
-            gfx_event_t ev;
-            sint32 lx = -10000;
-            sint32 ly = -10000;
-            if (desired != GFX_WINDOW_CONTROL_NONE) {
-                lx = sx - (sint32)w->x;
-                ly = sy - (sint32)w->y;
-            }
-            gfx_event_init_pointer(&ev, GFX_EVENT_POINTER_MOVE,
-                                   lx, ly, 0, 0);
-            (void)gfx_widget_tree_dispatch(&res->controls_tree, &ev);
-            res->dirty = 1;
-        }
-    }
 }
 
 static void native_pointer_update_visuals(sint32 x, sint32 y,
@@ -1266,32 +1063,8 @@ static void native_pointer_update_visuals(sint32 x, sint32 y,
             g_native.taskbar_dirty = 1;
         }
     }
-    native_update_controls_hover(x, y);
-}
-
-static void native_pointer_window_drag(const gfx_pointer_event_t* event) {
-    if (!event || g_desktop.active_window == 0) return;
-    window_t* w = desktop_find_window_by_id(g_desktop.active_window);
-    if (!w) {
-        g_desktop.active_window = 0;
-        g_desktop.active_hit = DESKTOP_HIT_NONE;
-        return;
-    }
-    if (g_desktop.active_hit == DESKTOP_HIT_TITLEBAR &&
-        (w->flags & WINDOW_FLAG_DRAGGABLE)) {
-        desktop_move_window(w, event->x - g_desktop.drag_offset_x,
-                            event->y - g_desktop.drag_offset_y);
-        desktop_set_dirty();
-    } else if (g_desktop.active_hit == DESKTOP_HIT_RESIZE &&
-               (w->flags & WINDOW_FLAG_RESIZABLE)) {
-        uint32 pad = g_native.layout.padding_small ?
-                     g_native.layout.padding_small : 4u;
-        sint64 nw = (sint64)event->x - (sint64)w->x + (sint64)pad;
-        sint64 nh = (sint64)event->y - (sint64)w->y + (sint64)pad;
-        if (nw < 1) nw = 1;
-        if (nh < 1) nh = 1;
-        desktop_resize_window(w, (uint32)nw, (uint32)nh);
-        desktop_set_dirty();
+    if (wm_available()) {
+        wm_update_hover(x, y);
     }
 }
 
@@ -1330,58 +1103,12 @@ static void native_pointer_press(const gfx_pointer_event_t* event) {
         return;
     }
 
-    window_t* w = desktop_find_window_by_id(value);
-    if (!w) return;
-
-    if (kind == PTR_TARGET_WINDOW_CLOSE ||
-        kind == PTR_TARGET_WINDOW_MAXIMIZE) {
-        desktop_hit_region_t hit = kind == PTR_TARGET_WINDOW_CLOSE ?
-            DESKTOP_HIT_CLOSE : DESKTOP_HIT_MAXIMIZE;
-        if (hit == DESKTOP_HIT_MAXIMIZE) {
-            desktop_focus_window(value);
-            w = desktop_find_window_by_id(value);
-            if (!w) return;
-        }
-        native_window_res_t* res = native_find_window_res(value);
-        if (res) {
-            native_layout_window_controls(res, w);
-            if (native_dispatch_controls_event(res, w,
-                                               GFX_EVENT_POINTER_DOWN,
-                                               x, y, buttons)) {
-                g_desktop.active_window = value;
-                g_desktop.active_hit = hit;
-                res->dirty = 1;
-                desktop_set_dirty();
-                return;
-            }
-        }
-        if (hit == DESKTOP_HIT_CLOSE) {
-            desktop_close_window(value);
-        } else {
-            desktop_toggle_maximize(w);
-        }
-        return;
-    }
-
-    desktop_focus_window(value);
-    w = desktop_find_window_by_id(value);
-    if (!w) return;
-    desktop_hit_region_t hit = kind == PTR_TARGET_WINDOW_TITLEBAR ?
-        DESKTOP_HIT_TITLEBAR :
-        (kind == PTR_TARGET_WINDOW_RESIZE ? DESKTOP_HIT_RESIZE :
-         DESKTOP_HIT_CLIENT);
-    g_desktop.active_window = value;
-    g_desktop.active_hit = hit;
-    g_desktop.drag_offset_x = x - (sint32)w->x;
-    g_desktop.drag_offset_y = y - (sint32)w->y;
-
-    if (hit == DESKTOP_HIT_CLIENT && w->handle_mouse) {
-        rect_t content;
-        desktop_get_window_content_rect(w, &content);
-        w->handle_mouse(w, x - content.x, y - content.y,
-                        g_desktop.mouse_buttons);
-        desktop_mark_window_dirty(w);
-    }
+    wm_hit_region_t hit = WM_HIT_CLIENT;
+    if (kind == PTR_TARGET_WINDOW_CLOSE) hit = WM_HIT_CLOSE;
+    else if (kind == PTR_TARGET_WINDOW_MAXIMIZE) hit = WM_HIT_MAXIMIZE;
+    else if (kind == PTR_TARGET_WINDOW_TITLEBAR) hit = WM_HIT_TITLEBAR;
+    else if (kind == PTR_TARGET_WINDOW_RESIZE) hit = WM_HIT_RESIZE;
+    wm_pointer_press(value, hit, x, y, buttons);
     desktop_set_dirty();
 }
 
@@ -1391,43 +1118,14 @@ static void native_pointer_move(const gfx_pointer_event_t* event) {
     uint32 buttons = event->buttons;
     native_pointer_update_visuals(x, y, buttons);
 
-    uint32 kind = native_target_kind(event->target);
-    if (event->type == GFX_POINTER_EV_DRAG_START ||
-        event->type == GFX_POINTER_EV_DRAG_MOVE) {
-        if (kind == PTR_TARGET_WINDOW_TITLEBAR ||
-            kind == PTR_TARGET_WINDOW_RESIZE) {
-            native_pointer_window_drag(event);
-        }
-        if (g_desktop.active_window != 0 &&
-            (g_desktop.active_hit == DESKTOP_HIT_CLOSE ||
-             g_desktop.active_hit == DESKTOP_HIT_MAXIMIZE)) {
-            window_t* w = desktop_find_window_by_id(g_desktop.active_window);
-            native_window_res_t* res =
-                native_find_window_res(g_desktop.active_window);
-            if (w && res) {
-                native_layout_window_controls(res, w);
-                (void)native_dispatch_controls_event(res, w,
-                                                     GFX_EVENT_POINTER_MOVE,
-                                                     x, y, buttons);
-            }
-        }
-        return;
+    if (event->type == GFX_POINTER_EV_DRAG_START) {
+        wm_pointer_drag_start(x, y, buttons);
+    } else if (event->type == GFX_POINTER_EV_DRAG_MOVE) {
+        wm_pointer_drag_move(x, y, buttons);
+    } else if (event->type == GFX_POINTER_EV_MOVE) {
+        wm_pointer_move(x, y, buttons);
     }
-
-    if (event->type == GFX_POINTER_EV_MOVE &&
-        g_desktop.active_window != 0 &&
-        (g_desktop.active_hit == DESKTOP_HIT_CLOSE ||
-         g_desktop.active_hit == DESKTOP_HIT_MAXIMIZE)) {
-        window_t* w = desktop_find_window_by_id(g_desktop.active_window);
-        native_window_res_t* res =
-            native_find_window_res(g_desktop.active_window);
-        if (w && res) {
-            native_layout_window_controls(res, w);
-            (void)native_dispatch_controls_event(res, w,
-                                                 GFX_EVENT_POINTER_MOVE,
-                                                 x, y, buttons);
-        }
-    }
+    desktop_set_dirty();
 }
 
 static void native_pointer_release(const gfx_pointer_event_t* event) {
@@ -1459,27 +1157,14 @@ static void native_pointer_release(const gfx_pointer_event_t* event) {
         kind != PTR_TARGET_WINDOW_CLIENT) {
         return;
     }
-    if (g_desktop.active_window != value) return;
-
-    desktop_hit_region_t hit = g_desktop.active_hit;
-    g_desktop.active_window = 0;
-    g_desktop.active_hit = DESKTOP_HIT_NONE;
-    if (hit == DESKTOP_HIT_CLOSE || hit == DESKTOP_HIT_MAXIMIZE) {
-        window_t* w = desktop_find_window_by_id(value);
-        native_window_res_t* res = native_find_window_res(value);
-        if (w && res) {
-            native_layout_window_controls(res, w);
-            (void)native_dispatch_controls_event(res, w,
-                                                 GFX_EVENT_POINTER_UP,
-                                                 x, y, buttons);
-            res->dirty = 1;
-        }
-    }
+    (void)value;
+    wm_pointer_release(x, y, buttons);
     desktop_set_dirty();
 }
 
 static void native_pointer_wheel(const gfx_pointer_event_t* event) {
     uint32 kind = native_target_kind(event->target);
+    uint32 value = native_target_value(event->target);
     sint32 x = event->x;
     sint32 y = event->y;
     uint32 buttons = event->buttons;
@@ -1494,8 +1179,7 @@ static void native_pointer_wheel(const gfx_pointer_event_t* event) {
         (void)native_dispatch_menu_event(GFX_EVENT_POINTER_WHEEL,
                                          x, y, buttons, delta);
     } else if (kind == PTR_TARGET_WINDOW_CLIENT) {
-        /* Client wheel delivery is attached to the WM window surface in the
-         * next step; the pointer FSM still logs and reports the target. */
+        wm_pointer_wheel(value, x, y, buttons, delta);
         desktop_set_dirty();
     }
     native_pointer_update_visuals(x, y, buttons);
@@ -1511,25 +1195,7 @@ static void native_pointer_cancel_event(const gfx_pointer_event_t* event) {
         (void)gfx_widget_tree_dispatch(&g_native.taskbar_tree, &up);
         g_native.taskbar_dirty = 1;
     }
-    if (g_desktop.active_window != 0) {
-        uint32 id = g_desktop.active_window;
-        desktop_hit_region_t hit = g_desktop.active_hit;
-        g_desktop.active_window = 0;
-        g_desktop.active_hit = DESKTOP_HIT_NONE;
-        if (hit == DESKTOP_HIT_CLOSE || hit == DESKTOP_HIT_MAXIMIZE) {
-            window_t* w = desktop_find_window_by_id(id);
-            native_window_res_t* res = native_find_window_res(id);
-            if (w && res) {
-                native_layout_window_controls(res, w);
-                gfx_event_t up;
-                gfx_event_init_pointer(&up, GFX_EVENT_POINTER_UP,
-                                       -10000, -10000, 0, 0);
-                (void)gfx_widget_tree_dispatch(&res->controls_tree, &up);
-                res->dirty = 1;
-            }
-        }
-        desktop_set_dirty();
-    }
+    wm_pointer_cancel();
     desktop_set_dirty();
 }
 
@@ -1563,8 +1229,16 @@ static void native_pointer_dispatch(const gfx_pointer_event_t* event,
         case GFX_POINTER_EV_CANCEL:
             native_pointer_cancel_event(event);
             break;
+        case GFX_POINTER_EV_DOUBLE_CLICK: {
+            if (native_target_kind(event->target) ==
+                PTR_TARGET_WINDOW_TITLEBAR) {
+                wm_pointer_double_click(native_target_value(event->target),
+                                        event->x, event->y);
+                desktop_set_dirty();
+            }
+            break;
+        }
         case GFX_POINTER_EV_CLICK:
-        case GFX_POINTER_EV_DOUBLE_CLICK:
         case GFX_POINTER_EV_NONE:
         default:
             break;
@@ -1598,34 +1272,6 @@ static void desktop_process_pending_input(void) {
 // Native Resource Lifecycle, Window Sync and Theme Reflow
 // ============================================================================
 
-static native_window_res_t* native_find_window_res(uint32 id) {
-    if (id == 0) return NULL;
-    for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-        if (g_native.windows[i].id == id) {
-            return &g_native.windows[i];
-        }
-    }
-    return NULL;
-}
-
-static native_window_res_t* native_alloc_window_res(uint32 id) {
-    for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-        if (g_native.windows[i].id == 0) {
-            memset(&g_native.windows[i], 0, sizeof(native_window_res_t));
-            g_native.windows[i].id = id;
-            gfx_window_controls_init(&g_native.windows[i].controls,
-                                     ID_WINDOW_CONTROLS, 0,
-                                     native_window_control_action,
-                                     &g_native.windows[i]);
-            gfx_widget_tree_init(&g_native.windows[i].controls_tree,
-                                 &g_native.windows[i].controls.base,
-                                 &g_native.windows[i].surface);
-            return &g_native.windows[i];
-        }
-    }
-    return NULL;
-}
-
 static int native_layer_alloc(gfx_surface_t* s, gfx_damage_t* d,
                               uint32 w, uint32 h) {
     if (w == 0 || h == 0) return -1;
@@ -1638,29 +1284,6 @@ static void native_release_surface(gfx_surface_t* s) {
     if (s && s->pixels) {
         gfx_surface_free(s);
     }
-}
-
-static void native_layout_window_controls(native_window_res_t* res,
-                                           window_t* w) {
-    if (!res || !w) return;
-    if (!res->controls_tree.root) {
-        gfx_window_controls_init(&res->controls, ID_WINDOW_CONTROLS,
-                                 (w->flags & WINDOW_FLAG_MAXIMIZED) ? 1u : 0u,
-                                 native_window_control_action, res);
-        gfx_widget_tree_init(&res->controls_tree, &res->controls.base,
-                             &res->surface);
-    }
-    if (res->controls_tree.surface != &res->surface) {
-        gfx_widget_tree_set_surface(&res->controls_tree, &res->surface);
-    }
-    gfx_window_controls_set_maximized(&res->controls,
-        (w->flags & WINDOW_FLAG_MAXIMIZED) ? 1u : 0u);
-    uint32 titlebar = g_chrome.titlebar_height;
-    if (titlebar > w->height) titlebar = w->height;
-    if (titlebar == 0) titlebar = 1;
-    gfx_widget_tree_relayout(&res->controls_tree,
-                             gfx_rect_make(0, 0, w->width, titlebar),
-                             gfx_theme_get(), &g_native.layout);
 }
 
 static sint32 native_display_margin(void) {
@@ -1754,11 +1377,9 @@ static void native_shell_fail(void) {
                 (void)gfx_scene_remove(scene, nodes[i]);
             }
         }
-        for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-            if (g_native.windows[i].node_id != 0) {
-                (void)gfx_scene_remove(scene, g_native.windows[i].node_id);
-            }
-        }
+    }
+    if (wm_available()) {
+        wm_shutdown();
     }
     native_release_surface(&g_native.wallpaper);
     native_release_surface(&g_native.taskbar);
@@ -1766,9 +1387,6 @@ static void native_shell_fail(void) {
     native_release_surface(&g_native.vfs_overlay);
     native_release_surface(&g_native.usb_overlay);
     native_release_surface(&g_native.pause_label);
-    for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-        native_release_surface(&g_native.windows[i].surface);
-    }
     memset(&g_native, 0, sizeof(g_native));
 }
 
@@ -1887,6 +1505,18 @@ static int native_shell_init(void) {
         scene, &g_native.pause_label, plx, ply, 255, 0);
     if (g_native.pause_label_node == 0) goto fail;
 
+    rect_t ws;
+    desktop_get_workspace_rect(&ws);
+    if (wm_init(scene, 1u, ws.x, ws.y,
+                ws.width > 0 ? (uint32)ws.width : 0u,
+                ws.height > 0 ? (uint32)ws.height : 0u,
+                &g_native.layout) != 0) {
+        goto fail;
+    }
+    wm_set_change_callback(desktop_wm_changed, NULL);
+    g_desktop.window_count = wm_window_count();
+    g_desktop.focused_window = wm_focused_id();
+
     native_cursor_build();
     if (!g_native.cursor_sprite.valid) goto fail;
     gfx_compositor_set_cursor(&g_native.cursor_sprite,
@@ -1909,123 +1539,6 @@ fail:
     return -1;
 }
 
-static void native_sync_windows(gfx_scene_t* scene) {
-    /* Drop resources whose windows no longer exist. */
-    for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-        native_window_res_t* res = &g_native.windows[i];
-        if (res->id == 0) continue;
-        if (!desktop_find_window_by_id(res->id)) {
-            if (res->node_id != 0) {
-                (void)gfx_scene_remove(scene, res->node_id);
-                res->node_id = 0;
-            }
-            native_release_surface(&res->surface);
-            memset(res, 0, sizeof(*res));
-        }
-    }
-
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        window_t* w = &g_desktop.windows[i];
-        native_window_res_t* res = native_find_window_res(w->id);
-        if (!res) {
-            res = native_alloc_window_res(w->id);
-            if (!res) continue;
-            res->dirty = 1;
-        }
-
-        uint32 sw = w->width + g_chrome.shadow_size;
-        uint32 sh = w->height + g_chrome.shadow_size;
-        if (sw == 0 || sh == 0) continue;
-
-        if (!res->surface_valid || res->surface.width != sw ||
-            res->surface.height != sh) {
-            gfx_surface_t ns;
-            if (gfx_surface_alloc(&ns, sw, sh) == 0) {
-                gfx_surface_attach_damage(&ns, &res->damage);
-                native_release_surface(&res->surface);
-                res->surface = ns;
-                res->surface_valid = 1;
-                res->dirty = 1;
-                if (res->node_id != 0) {
-                    (void)gfx_scene_resize(scene, res->node_id, sw, sh);
-                }
-            } else if (!res->surface_valid) {
-                continue;
-            }
-        }
-
-        if (res->node_id == 0) {
-            res->node_id = gfx_scene_add_surface(scene, &res->surface,
-                                                 (sint32)w->x,
-                                                 (sint32)w->y,
-                                                 255, w->visible ? 1u : 0u);
-            if (res->node_id == 0) continue;
-        } else {
-            gfx_scene_node_t* node = gfx_scene_find(scene, res->node_id);
-            if (node) {
-                if (node->x != (sint32)w->x || node->y != (sint32)w->y) {
-                    (void)gfx_scene_move(scene, res->node_id,
-                                         (sint32)w->x, (sint32)w->y);
-                }
-                uint8 vis = w->visible ? 1u : 0u;
-                if (node->visible != vis) {
-                    (void)gfx_scene_set_visible(scene, res->node_id, vis);
-                }
-                if (node->w != res->surface.width ||
-                    node->h != res->surface.height) {
-                    (void)gfx_scene_resize(scene, res->node_id,
-                                           res->surface.width,
-                                           res->surface.height);
-                }
-            }
-        }
-
-        uint8 need = res->dirty;
-        uint8 maximized = (w->flags & WINDOW_FLAG_MAXIMIZED) ? 1u : 0u;
-        if (res->cached_w != w->width || res->cached_h != w->height ||
-            res->cached_focused != w->focused ||
-            res->cached_maximized != maximized ||
-            res->cached_theme != gfx_theme_index() ||
-            strncmp(res->cached_title, w->title,
-                    sizeof(res->cached_title)) != 0) {
-            need = 1;
-        }
-        if (need) {
-            native_draw_window_surface(res, w);
-            res->cached_w = w->width;
-            res->cached_h = w->height;
-            res->cached_focused = w->focused;
-            res->cached_maximized = maximized;
-            res->cached_theme = gfx_theme_index();
-            uint32 k = 0;
-            while (k + 1 < sizeof(res->cached_title) && w->title[k]) {
-                res->cached_title[k] = w->title[k];
-                k++;
-            }
-            res->cached_title[k] = '\0';
-            res->dirty = 0;
-        }
-    }
-
-    /* Window nodes occupy scene indices 3..3+count-1 in window order. */
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        native_window_res_t* res =
-            native_find_window_res(g_desktop.windows[i].id);
-        if (!res || res->node_id == 0) continue;
-        uint32 cur = scene->count;
-        for (uint32 j = 0; j < scene->count; j++) {
-            if (scene->nodes[j].id == res->node_id) {
-                cur = j;
-                break;
-            }
-        }
-        uint32 target = NATIVE_WIN_BASE_INDEX + i;
-        if (cur != target) {
-            (void)gfx_scene_restack(scene, res->node_id, target);
-        }
-    }
-}
-
 static void native_apply_theme(void) {
     if (!g_native.active) return;
     gfx_scene_t* scene = gfx_compositor_scene();
@@ -2038,6 +1551,7 @@ static void native_apply_theme(void) {
     gfx_compositor_set_cursor(&g_native.cursor_sprite, cx, cy, 0u);
 
     native_recompute_layout();
+    native_sync_wm_layout();
     uint32 sw = g_native.screen_w;
     uint32 sh = g_native.screen_h;
     if (sw == 0 || sh == 0) return;
@@ -2097,11 +1611,8 @@ static void native_apply_theme(void) {
     gfx_surface_mark_all_dirty(&g_native.pause_label);
 
     native_place_layers(scene);
-
-    for (uint32 i = 0; i < MAX_WINDOWS; i++) {
-        if (g_native.windows[i].id != 0) {
-            g_native.windows[i].dirty = 1;
-        }
+    if (wm_available()) {
+        wm_apply_theme();
     }
 
     g_native.wallpaper_dirty = 0;
@@ -2123,6 +1634,10 @@ static void desktop_native_reconcile(void) {
     }
 
     desktop_process_pending_input();
+    if (g_demo_pending) {
+        g_demo_pending = 0;
+        desktop_launch_demo_windows();
+    }
 
     if (g_native.wallpaper_dirty) {
         native_draw_wallpaper_surface();
@@ -2170,7 +1685,9 @@ static void desktop_native_reconcile(void) {
         g_native.pause_generation = pgen;
     }
 
-    native_sync_windows(scene);
+    if (wm_available()) {
+        wm_reconcile();
+    }
 
     int mx = input_get_mouse_x();
     int my = input_get_mouse_y();
@@ -2200,7 +1717,6 @@ void desktop_init(void) {
     g_pending_key_tail = 0;
     g_theme_cycle_pending = 0;
     g_desktop_mode = 0;
-    next_window_id = 1;
 
     g_desktop.mouse_x = input_get_mouse_x();
     g_desktop.mouse_y = input_get_mouse_y();
@@ -2242,241 +1758,128 @@ desktop_t* desktop_get_state(void) {
 // ============================================================================
 
 void desktop_move_window(window_t* w, sint32 x, sint32 y) {
-    rect_t workspace;
-    desktop_get_workspace_rect(&workspace);
-
-    if (!w || (w->flags & WINDOW_FLAG_MAXIMIZED)) return;
-
-    if (x < workspace.x) x = workspace.x;
-    if (y < workspace.y) y = workspace.y;
-    if (x + (sint32)w->width > workspace.width) {
-        x = workspace.width - (sint32)w->width;
-    }
-    if (x < workspace.x) x = workspace.x;
-    if (y + (sint32)g_chrome.titlebar_height > workspace.height) {
-        y = workspace.height - (sint32)g_chrome.titlebar_height;
-    }
-    if (y < workspace.y) y = workspace.y;
-
-    w->x = (uint32)x;
-    w->y = (uint32)y;
+    if (!wm_available()) return;
+    (void)wm_move_window(w, x, y);
     desktop_set_dirty();
 }
 
 void desktop_resize_window(window_t* w, uint32 width, uint32 height) {
-    rect_t workspace;
-    desktop_get_workspace_rect(&workspace);
-
-    if (!w || (w->flags & WINDOW_FLAG_MAXIMIZED)) return;
-
-    uint32 min_w = w->min_width ? w->min_width : 1u;
-    uint32 min_h = w->min_height ? w->min_height : 1u;
-    if (width < min_w) width = min_w;
-    if (height < min_h) height = min_h;
-
-    sint32 max_w = workspace.width - (sint32)w->x;
-    sint32 max_h = workspace.height - (sint32)w->y;
-    if (max_w < (sint32)min_w) max_w = (sint32)min_w;
-    if (max_h < (sint32)min_h) max_h = (sint32)min_h;
-    if ((sint32)width > max_w) width = (uint32)max_w;
-    if ((sint32)height > max_h) height = (uint32)max_h;
-    if (width < min_w) width = min_w;
-    if (height < min_h) height = min_h;
-
-    w->width = width;
-    w->height = height;
+    if (!wm_available()) return;
+    (void)wm_resize_window(w, width, height);
     desktop_set_dirty();
 }
 
 void desktop_toggle_maximize(window_t* w) {
-    rect_t workspace;
-    desktop_get_workspace_rect(&workspace);
-
-    if (!w) return;
-
-    if (w->flags & WINDOW_FLAG_MAXIMIZED) {
-        w->flags &= ~WINDOW_FLAG_MAXIMIZED;
-        w->x = w->restore_x;
-        w->y = w->restore_y;
-        w->width = w->restore_width;
-        w->height = w->restore_height;
-    } else {
-        w->restore_x = w->x;
-        w->restore_y = w->y;
-        w->restore_width = w->width;
-        w->restore_height = w->height;
-        w->flags |= WINDOW_FLAG_MAXIMIZED;
-        sint32 inset = (sint32)(g_native.layout.padding_small ?
-                                g_native.layout.padding_small : 4u);
-        if (inset < 2) inset = 2;
-        sint32 nw = workspace.width - inset * 2;
-        sint32 nh = workspace.height - inset * 2;
-        if (nw < (sint32)w->min_width) nw = (sint32)w->min_width;
-        if (nh < (sint32)w->min_height) nh = (sint32)w->min_height;
-        if (nw < 1) nw = 1;
-        if (nh < 1) nh = 1;
-        w->x = (uint32)inset;
-        w->y = (uint32)inset;
-        w->width = (uint32)nw;
-        w->height = (uint32)nh;
-    }
-    desktop_mark_window_dirty(w);
+    if (!wm_available()) return;
+    (void)wm_toggle_maximize(w);
     desktop_set_dirty();
 }
 
 void desktop_get_window_content_rect(const window_t* w, rect_t* rect) {
     if (!w || !rect) return;
-
-    rect->x = (sint32)w->x + (sint32)g_chrome.content_padding;
-    rect->y = (sint32)w->y + (sint32)g_chrome.titlebar_height +
-              (sint32)g_chrome.content_padding;
-    sint32 cw = (sint32)w->width -
-                (sint32)(g_chrome.content_padding * 2u);
-    sint32 ch = (sint32)w->height -
-                (sint32)g_chrome.titlebar_height -
-                (sint32)(g_chrome.content_padding * 2u);
-    rect->width = cw > 0 ? cw : 0;
-    rect->height = ch > 0 ? ch : 0;
+    gfx_rect_t cr;
+    wm_get_client_rect(w, &cr);
+    rect->x = cr.x;
+    rect->y = cr.y;
+    rect->width = cr.w > 0 ? (sint32)cr.w : 0;
+    rect->height = cr.h > 0 ? (sint32)cr.h : 0;
 }
 
 desktop_hit_region_t desktop_hit_test_window(const window_t* w,
                                               sint32 x, sint32 y) {
-    if (!w || !w->visible ||
-        !point_in_rect(x, y, (sint32)w->x, (sint32)w->y,
-                       (sint32)w->width, (sint32)w->height)) {
-        return DESKTOP_HIT_NONE;
-    }
-
-    sint32 lx = x - (sint32)w->x;
-    sint32 ly = y - (sint32)w->y;
-    uint32 titlebar = g_chrome.titlebar_height;
-    if (titlebar > w->height) titlebar = w->height;
-    uint32 size = g_chrome.close_button_size;
-    uint32 gap = g_native.layout.controls_gap ?
-                 g_native.layout.controls_gap : 4u;
-    sint32 close_x = (sint32)w->width - (sint32)size - (sint32)gap;
-    if (close_x < 0) close_x = 0;
-    sint32 close_y = ((sint32)titlebar - (sint32)size) / 2;
-    if (close_y < 0) close_y = 0;
-    sint32 max_x = close_x - (sint32)size - (sint32)gap;
-    if (max_x < 0) max_x = 0;
-
-    if (ly >= 0 && (uint32)ly < titlebar) {
-        if (point_in_rect(lx, ly, close_x, close_y,
-                          (sint32)size, (sint32)size)) {
+    switch (wm_hit_test_window(w, x, y)) {
+        case WM_HIT_CLOSE:
             return DESKTOP_HIT_CLOSE;
-        }
-        if (point_in_rect(lx, ly, max_x, close_y,
-                          (sint32)size, (sint32)size)) {
+        case WM_HIT_MAXIMIZE:
             return DESKTOP_HIT_MAXIMIZE;
-        }
-    }
-
-    uint32 grip = g_chrome.resize_grip_size;
-    uint32 gp = g_native.layout.padding_small ?
-                g_native.layout.padding_small : 4u;
-    if ((w->flags & WINDOW_FLAG_RESIZABLE) && grip > 1u &&
-        w->width > grip + gp && w->height > grip + gp) {
-        sint32 gx = (sint32)(w->width - grip - gp);
-        sint32 gy = (sint32)(w->height - grip - gp);
-        if (point_in_rect(lx, ly, gx, gy,
-                          (sint32)(grip + gp), (sint32)(grip + gp))) {
+        case WM_HIT_TITLEBAR:
+            return DESKTOP_HIT_TITLEBAR;
+        case WM_HIT_RESIZE:
             return DESKTOP_HIT_RESIZE;
-        }
+        case WM_HIT_CLIENT:
+            return DESKTOP_HIT_CLIENT;
+        case WM_HIT_NONE:
+        default:
+            return DESKTOP_HIT_NONE;
     }
-
-    if (ly >= 0 && (uint32)ly < titlebar) {
-        return DESKTOP_HIT_TITLEBAR;
-    }
-
-    return DESKTOP_HIT_CLIENT;
 }
 
 window_t* desktop_create_window(const char* title, uint32 x, uint32 y,
                                 uint32 w, uint32 h) {
-    if (g_desktop.window_count >= MAX_WINDOWS) return NULL;
-
-    window_t* win = &g_desktop.windows[g_desktop.window_count++];
-    memset(win, 0, sizeof(window_t));
-
-    win->id = next_window_id++;
-    win->x = x;
-    win->y = y;
-    win->width = w;
-    win->height = h;
-    win->visible = 1;
-    win->focused = 0;
-    win->flags = WINDOW_FLAG_VISIBLE | WINDOW_FLAG_DRAGGABLE |
-                 WINDOW_FLAG_RESIZABLE;
-    win->min_width = g_native.layout.min_window_width ?
-                     g_native.layout.min_window_width : 160u;
-    win->min_height = g_native.layout.min_window_height ?
-                      g_native.layout.min_window_height : 120u;
-
-    if (title) {
-        strncpy(win->title, title, sizeof(win->title) - 1);
-        win->title[sizeof(win->title) - 1] = '\0';
-    }
-
-    desktop_resize_window(win, w, h);
-    desktop_focus_window(win->id);
+    if (!wm_available()) return NULL;
+    window_t* win = wm_create_window(title, x, y, w, h);
+    if (!win) return NULL;
     desktop_mark_taskbar_dirty();
     desktop_set_dirty();
     return win;
 }
 
 void desktop_close_window(uint32 window_id) {
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        if (g_desktop.windows[i].id == window_id) {
-            for (uint32 j = i; j + 1 < g_desktop.window_count; j++) {
-                g_desktop.windows[j] = g_desktop.windows[j + 1];
-            }
-            g_desktop.window_count--;
-            break;
-        }
-    }
-
-    if (g_desktop.active_window == window_id) {
-        g_desktop.active_window = 0;
-        g_desktop.active_hit = DESKTOP_HIT_NONE;
-    }
-
-    g_desktop.focused_window = 0;
-    if (g_desktop.window_count > 0) {
-        desktop_focus_window(g_desktop.windows[g_desktop.window_count - 1].id);
-    }
+    if (!wm_available()) return;
+    (void)wm_close_window(window_id);
     desktop_mark_taskbar_dirty();
     desktop_set_dirty();
 }
 
 void desktop_focus_window(uint32 window_id) {
-    uint32 found_index = MAX_WINDOWS;
-
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        if (g_desktop.windows[i].id == window_id) {
-            found_index = i;
-            break;
-        }
-    }
-
-    if (found_index == MAX_WINDOWS) return;
-
-    desktop_bring_to_front(found_index);
-
-    for (uint32 i = 0; i < g_desktop.window_count; i++) {
-        window_t* win = &g_desktop.windows[i];
-        win->focused = (i == g_desktop.window_count - 1) ? 1u : 0u;
-        if (win->focused) {
-            g_desktop.focused_window = win->id;
-        }
-    }
-
+    if (!wm_available()) return;
+    (void)wm_focus_window(window_id);
     desktop_mark_taskbar_dirty();
     desktop_set_dirty();
 }
 
 window_t* desktop_get_focused(void) {
-    return desktop_find_window_by_id(g_desktop.focused_window);
+    if (!wm_available()) return NULL;
+    return wm_focused();
+}
+
+// ============================================================================
+// Demo windows (F5) and client rendering
+// ============================================================================
+
+static void native_demo_draw(wm_window_t* w, gfx_surface_t* s) {
+    if (!w || !s) return;
+    native_demo_client_t* data = (native_demo_client_t*)w->user_data;
+    if (!data) return;
+    gfx_fill(s, gfx_rect_make(0, 0, s->width, s->height), data->fill);
+    /* Small top-left decoration leaves the sampled center/edges exact. */
+    if (s->width > 20u && s->height > 20u) {
+        gfx_fill(s, gfx_rect_make(4, 4, 16, 16), data->accent);
+    }
+}
+
+static void desktop_launch_demo_windows(void) {
+    if (!wm_available()) return;
+    if (wm_window_count() != 0) return;
+    rect_t ws;
+    desktop_get_workspace_rect(&ws);
+    uint32 ww = ws.width > 0 ? (uint32)ws.width : 1u;
+    uint32 wh = ws.height > 0 ? (uint32)ws.height : 1u;
+    static const uint32 fx[3] = { 10u, 28u, 44u };
+    static const uint32 fy[3] = { 10u, 25u, 38u };
+    static const uint32 fw[3] = { 36u, 36u, 34u };
+    static const uint32 fh[3] = { 46u, 44u, 40u };
+    static const char* titles[3] = { "Alpha", "Bravo", "Charlie" };
+    static native_demo_client_t clients[3];
+    clients[0].fill = GFX_RGB(150, 50, 50);
+    clients[1].fill = GFX_RGB(50, 140, 70);
+    clients[2].fill = GFX_RGB(50, 90, 170);
+    for (uint32 i = 0; i < 3u; i++) {
+        clients[i].accent = GFX_RGB(255, 220, 120);
+        uint32 x = (uint32)ws.x + (ww * fx[i]) / 100u;
+        uint32 y = (uint32)ws.y + (wh * fy[i]) / 100u;
+        uint32 w = (ww * fw[i]) / 100u;
+        uint32 h = (wh * fh[i]) / 100u;
+        window_t* win = wm_create_window(titles[i], x, y, w, h);
+        if (win) {
+            win->on_draw = native_demo_draw;
+            win->user_data = &clients[i];
+            wm_invalidate_client(win);
+        }
+    }
+    debug_print("[wm] demo-launch count=3\n");
+    desktop_mark_taskbar_dirty();
+    desktop_set_dirty();
 }
 
 // ============================================================================
