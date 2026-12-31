@@ -20,9 +20,27 @@ typedef struct gfx_compositor_stats {
     uint32 presented_pixels;    /* pixels presented in last frame */
     uint32 composite_ticks;     /* timer ticks spent compositing */
     uint32 present_ticks;       /* timer ticks spent presenting */
+    uint32 periodic_frames;     /* total frames presented by the pacer */
+    uint32 full_frames;         /* presented frames that used full-screen path */
+    uint32 dirty_frames;        /* presented frames that used dirty rects */
     uint8 full;                 /* last frame used full-screen fallback */
     uint8 reserved[3];
 } gfx_compositor_stats_t;
+
+typedef struct gfx_frame_stats {
+    uint32 fps;
+    uint32 avg_ms;
+    uint32 max_ms;
+    uint32 last_composite_ticks;
+    uint32 last_present_ticks;
+    uint32 periodic_frames;
+    uint32 full_frames;
+    uint32 dirty_frames;
+    uint32 dirty_rects;
+    uint32 dirty_pixels;
+    uint32 coalesced;
+    uint32 full_redraws;
+} gfx_frame_stats_t;
 
 struct gfx_cursor_sprite;
 
@@ -52,6 +70,7 @@ uint32 gfx_frame_fps(void);
 uint32 gfx_frame_avg_ms(void);
 uint32 gfx_frame_max_ms(void);
 uint32 gfx_frame_coalesced(void);
+void gfx_frame_get_stats(gfx_frame_stats_t* out);
 void gfx_frame_flush_stats(void);
 
 /* Offscreen selftest: returns 0 on success and logs damage selftest PASS. */

@@ -2,6 +2,7 @@
 #include "gfx_alloc.h"
 #include "graphics.h"
 #include "video.h"
+#include "string.h"
 
 static struct {
     uint8 active;
@@ -160,6 +161,19 @@ void gfx_display_present_all(void) {
         return;
     }
     gfx_display_present_rect(gfx_rect_make(0, 0, g_display.width, g_display.height));
+}
+
+void gfx_display_get_stats(gfx_display_stats_t* out) {
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->width = g_display.width;
+    out->height = g_display.height;
+    out->pitch = g_display.pitch;
+    out->bpp = g_display.bpp;
+    out->fb_base = g_display.fb_base;
+    out->gui_enabled = g_display.active ? 1u : 0u;
 }
 
 int gfx_display_selftest(void) {

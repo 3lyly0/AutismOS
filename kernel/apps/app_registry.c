@@ -1,5 +1,6 @@
 #include "app.h"
 #include "file_manager.h"
+#include "sysmon.h"
 #include "string.h"
 #include "video.h"
 
@@ -37,6 +38,10 @@ int app_registry_init(void) {
     g_app_count = 0;
     if (app_register(file_manager_app()) != 0) {
         app_log("register failed file-manager");
+        return -1;
+    }
+    if (app_register(sysmon_app()) != 0) {
+        app_log("register failed sysmon");
         return -1;
     }
     for (uint32 i = 0; i < g_app_count; i++) {

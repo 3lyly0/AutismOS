@@ -4,6 +4,7 @@
 #include "types.h"
 #include "input_events.h"
 #include "input_queue.h"
+#include "gfx_pointer.h"
 
 /*
  * Input Manager - AutismOS
@@ -60,7 +61,35 @@ typedef struct input_manager {
 
     // Timestamp (ticks since boot, advanced from main-loop pump)
     uint32 tick_count;
+
+    // Last pressed key code (set on key press only, never on release).
+    uint32 last_key_code;
 } input_manager_t;
+
+typedef struct gfx_input_stats {
+    uint32 queue_capacity;
+    uint32 queue_depth;
+    uint32 queue_high_water;
+    uint32 queue_pushed;
+    uint32 queue_popped;
+    uint32 queue_overflow;
+    uint32 queue_dropped;
+    uint32 queue_coalesced;
+    input_source_t active_source;
+    sint32 pointer_x;
+    sint32 pointer_y;
+    uint32 pointer_buttons;
+    uint8 pointer_visible;
+    uint8 reserved[3];
+    gfx_pointer_state_t pointer_state;
+    uint32 pointer_hover_target;
+    uint32 pointer_capture_target;
+    uint32 pointer_moves;
+    uint32 pointer_presses;
+    uint32 pointer_drags;
+    uint32 pointer_clicks;
+    uint32 last_key_code;
+} gfx_input_stats_t;
 
 // ============================================================================
 // Initialization
@@ -116,6 +145,8 @@ uint8 input_mouse_button_down(mouse_button_t button);
 input_source_t input_get_mouse_source(void);
 input_source_t input_get_last_source(void);
 void input_get_queue_stats(input_queue_stats_t* out_stats);
+void input_get_stats(gfx_input_stats_t* out_stats);
+uint32 input_get_last_key_code(void);
 
 // ============================================================================
 // Mouse Control

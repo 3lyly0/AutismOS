@@ -31,6 +31,7 @@
 #include "wm.h"
 #include "app.h"
 #include "file_manager.h"
+#include "sysmon.h"
 #include "ux.h"
 #include "desktop.h"
 #include "mouse.h"
@@ -338,6 +339,9 @@ void kmain(uint64_t magic, void* boot_info) {
     }
     if (file_manager_selftest() != 0) {
         kernel_panic("File Manager selftest failed");
+    }
+    if (sysmon_selftest() != 0) {
+        kernel_panic("System Monitor selftest failed");
     }
 
     /* Retained-surface window manager selftest (offscreen; logs PASS). */

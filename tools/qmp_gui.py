@@ -342,11 +342,12 @@ def run_script(qmp, serial, proc, script_path, out_dir, timeout):
                 button = parts[1]
                 dx, dy = int(parts[2]), int(parts[3])
                 steps = int(parts[4]) if len(parts) > 4 else 8
+                step_delay = float(parts[5]) if len(parts) > 5 else 0.03
                 send_button(qmp, button, True)
                 time.sleep(0.08)
                 for _ in range(steps):
                     send_move(qmp, dx // steps, dy // steps)
-                    time.sleep(0.03)
+                    time.sleep(step_delay)
                 time.sleep(0.05)
                 send_button(qmp, button, False)
                 time.sleep(0.08)

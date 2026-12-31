@@ -239,6 +239,29 @@ int vfs_mount(const char *mountpoint, const vfs_ops_t *ops, void *ctx) {
     return vfs_mount_ex(mountpoint, ops, ctx, VFS_MOUNT_READONLY);
 }
 
+uint32_t vfs_enumerate_mounts(vfs_mount_info_t *out, uint32_t max) {
+    if (!out || max == 0)
+        return 0;
+    uint32_t written = 0;
+    for (int i = 0; i < VFS_MAX_MOUNTS && written < max; i++) {
+        const vfs_mount_t *m = &g_mounts[i];
+        if (!m->used)
+            continue;
+        vfs_mount_info_t *dst = &out[written];
+        memset(dst, 0, sizeof(*dst));
+        size_t len = strlen(m->mountpoint);
+        if (len >= VFS_PATH_MAX)
+            len = VFS_PATH_MAX - 1;
+        memcpy(dst->mountpoint, m->mountpoint, len);
+        dst->mountpoint[len] = '\0';
+        dst->ops = m->ops;
+        dst->ctx = m->ctx;
+        dst->flags = m->flags;
+        written++;
+    }
+    return written;
+}
+
 int vfs_lookup(const char *path, vfs_node_t **out) {
     if (!out)
         return -EINVAL;

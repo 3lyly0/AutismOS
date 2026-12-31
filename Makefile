@@ -53,7 +53,7 @@ OBJECTS=$(BUILD)/bootloader.o $(BUILD)/load_gdt.o\
 		$(BUILD)/gfx_compositor.o $(BUILD)/gfx_frame.o \
 		$(BUILD)/gfx_theme.o $(BUILD)/gfx_widget.o $(BUILD)/gfx_event.o \
 		$(BUILD)/gfx_pointer.o $(BUILD)/gfx_cursor.o $(BUILD)/wm.o \
-		$(BUILD)/app_registry.o $(BUILD)/file_manager.o
+		$(BUILD)/app_registry.o $(BUILD)/file_manager.o $(BUILD)/sysmon.o
 
 
 .PHONY: all clean probe64
@@ -162,6 +162,9 @@ $(BUILD)/app_registry.o : $(KERNEL)/apps/app_registry.c
 
 $(BUILD)/file_manager.o : $(KERNEL)/apps/file_manager.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/apps/file_manager.c -o $(BUILD)/file_manager.o
+
+$(BUILD)/sysmon.o : $(KERNEL)/apps/sysmon.c
+	$(CC) $(CC_FLAGS) -c $(KERNEL)/apps/sysmon.c -o $(BUILD)/sysmon.o
 
 $(BUILD)/memory.o : $(KERNEL)/core/memory.c
 	$(CC) $(CC_FLAGS) -c $(KERNEL)/core/memory.c -o $(BUILD)/memory.o

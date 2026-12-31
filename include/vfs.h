@@ -100,6 +100,16 @@ int vfs_mount(const char *mountpoint, const vfs_ops_t *ops, void *ctx);
 int vfs_mount_ex(const char *mountpoint, const vfs_ops_t *ops, void *ctx,
                  uint32_t flags);
 
+/* Read-only mount table snapshot for diagnostics; returns entries written. */
+typedef struct vfs_mount_info {
+    char mountpoint[VFS_PATH_MAX];
+    const vfs_ops_t *ops;
+    void *ctx;
+    uint32_t flags;
+} vfs_mount_info_t;
+
+uint32_t vfs_enumerate_mounts(vfs_mount_info_t *out, uint32_t max);
+
 /*
  * Normalize a path into out.
  * Returns VFS_OK, -EINVAL (bad args), -ENOENT (empty path), or

@@ -83,6 +83,7 @@ static desktop_chrome_t g_chrome = {
 static desktop_t g_desktop;
 static volatile uint8 g_desktop_mode = 0;
 static volatile uint8 g_theme_cycle_pending = 0;
+static volatile uint8 g_theme_apply_pending = 0;
 static uint8 g_demo_pending = 0;
 
 static struct {
@@ -1720,6 +1721,10 @@ static void desktop_native_reconcile(void) {
     }
 
     desktop_process_pending_input();
+    if (g_theme_apply_pending) {
+        g_theme_apply_pending = 0;
+        native_apply_theme();
+    }
     if (g_demo_pending) {
         g_demo_pending = 0;
         desktop_launch_demo_windows();
@@ -1772,6 +1777,7 @@ static void desktop_native_reconcile(void) {
     }
 
     if (wm_available()) {
+        wm_tick();
         wm_reconcile();
     }
 
@@ -1802,6 +1808,7 @@ void desktop_init(void) {
     g_pending_key_head = 0;
     g_pending_key_tail = 0;
     g_theme_cycle_pending = 0;
+    g_theme_apply_pending = 0;
     g_desktop_mode = 0;
 
     g_desktop.mouse_x = input_get_mouse_x();
@@ -1829,6 +1836,10 @@ uint8 is_desktop_mode(void) {
 
 void desktop_set_dirty(void) {
     g_desktop.needs_redraw = 1;
+}
+
+void desktop_request_theme_apply(void) {
+    g_theme_apply_pending = 1;
 }
 
 const desktop_chrome_t* desktop_get_chrome(void) {

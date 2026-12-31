@@ -6,6 +6,8 @@
 #include "gfx_alloc.h"
 #include "keyboard.h"
 
+extern volatile uint64 g_timer_ticks;
+
 /*
  * Window manager implementation.
  *
@@ -274,6 +276,30 @@ uint32 wm_focused_id(void) {
     return w ? w->id : 0;
 }
 
+void wm_get_stats(wm_stats_t* out) {
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    for (uint32 i = 0; i < WM_MAX_WINDOWS; i++) {
+        if (g_wm.windows[i].id != 0) {
+            out->window_count++;
+        }
+    }
+    out->focused_id = wm_focused_id();
+    uint32 n = g_wm.order_count;
+    if (n > WM_MAX_WINDOWS) {
+        n = WM_MAX_WINDOWS;
+    }
+    out->order_count = n;
+    for (uint32 i = 0; i < n; i++) {
+        uint32 slot = g_wm.order[i];
+        if (slot < WM_MAX_WINDOWS) {
+            out->order_ids[i] = g_wm.windows[slot].id;
+        }
+    }
+}
+
 wm_window_t* wm_focused(void) {
     for (uint32 i = 0; i < WM_MAX_WINDOWS; i++) {
         wm_window_t* w = &g_wm.windows[i];
@@ -350,7 +376,64 @@ void wm_get_client_rect(const wm_window_t* w, gfx_rect_t* out) {
 void wm_invalidate_client(wm_window_t* w) {
     if (wm_validate_ptr(w)) {
         w->client_dirty = 1;
+        w->client_rect_count = 0;
     }
+}
+
+void wm_invalidate_client_rect(wm_window_t* w, gfx_rect_t rect) {
+    if (!wm_validate_ptr(w) || gfx_rect_empty(rect)) {
+        return;
+    }
+    if (w->client_dirty) {
+        return;
+    }
+    if (!w->on_draw) {
+        w->client_dirty = 1;
+        w->client_rect_count = 0;
+        return;
+    }
+    sint64 x0 = rect.x < 0 ? 0 : rect.x;
+    sint64 y0 = rect.y < 0 ? 0 : rect.y;
+    sint64 x1 = (sint64)rect.x + (sint64)rect.w;
+    sint64 y1 = (sint64)rect.y + (sint64)rect.h;
+    sint64 sw = (sint64)w->client_surface.width;
+    sint64 sh = (sint64)w->client_surface.height;
+    if (x1 > sw) x1 = sw;
+    if (y1 > sh) y1 = sh;
+    if (x1 <= x0 || y1 <= y0) {
+        return;
+    }
+    if (w->client_rect_count >= WM_MAX_CLIENT_RECTS) {
+        w->client_dirty = 1;
+        w->client_rect_count = 0;
+        return;
+    }
+    w->client_rects[w->client_rect_count++] =
+        gfx_rect_make((sint32)x0, (sint32)y0,
+                      (uint32)(x1 - x0), (uint32)(y1 - y0));
+}
+
+static void wm_harvest_client_damage(wm_window_t* w) {
+    if (!wm_validate_ptr(w)) {
+        return;
+    }
+    if (w->client_dirty) {
+        gfx_damage_clear(&w->client_damage);
+        return;
+    }
+    if (w->client_damage.full) {
+        wm_invalidate_client(w);
+        gfx_damage_clear(&w->client_damage);
+        return;
+    }
+    uint32 count = w->client_damage.count;
+    if (count > GFX_DAMAGE_MAX_RECTS) {
+        count = GFX_DAMAGE_MAX_RECTS;
+    }
+    for (uint32 i = 0; i < count; i++) {
+        wm_invalidate_client_rect(w, w->client_damage.rects[i]);
+    }
+    gfx_damage_clear(&w->client_damage);
 }
 
 void wm_invalidate_chrome(wm_window_t* w) {
@@ -452,6 +535,7 @@ static int wm_apply_geometry(wm_window_t* w, sint32 nx, sint32 ny,
     gfx_surface_free(&old_chrome);
 
     wm_controls_layout(w);
+    w->client_rect_count = 0;
     w->client_dirty = 1;
     w->chrome_dirty = 1;
     if (client_resized && w->on_resize) {
@@ -489,6 +573,37 @@ static void wm_draw_client(wm_window_t* w) {
     gfx_surface_reset_clip(s);
     gfx_surface_mark_all_dirty(s);
     w->client_dirty = 0;
+    w->client_rect_count = 0;
+}
+
+static void wm_draw_client_rects(wm_window_t* w) {
+    if (!w || !w->client_surface.pixels) {
+        if (w) w->client_rect_count = 0;
+        return;
+    }
+    gfx_surface_t* s = &w->client_surface;
+    if (s->damage != &w->client_damage) {
+        gfx_surface_attach_damage(s, &w->client_damage);
+    }
+    const gfx_theme_t* theme = gfx_theme_get();
+    gfx_color_t bg = theme ? theme->colors.background : GFX_COLOR_BLACK;
+    uint32 count = w->client_rect_count;
+    if (count > WM_MAX_CLIENT_RECTS) {
+        count = WM_MAX_CLIENT_RECTS;
+    }
+    for (uint32 i = 0; i < count; i++) {
+        gfx_rect_t r = w->client_rects[i];
+        if (gfx_rect_empty(r)) {
+            continue;
+        }
+        gfx_surface_set_clip(s, r);
+        gfx_fill(s, r, bg);
+        if (w->on_draw) {
+            w->on_draw(w, s);
+        }
+        gfx_surface_reset_clip(s);
+    }
+    w->client_rect_count = 0;
 }
 
 static void wm_draw_chrome(wm_window_t* w) {
@@ -659,6 +774,7 @@ void wm_apply_theme(void) {
                                 w->width, w->height);
         wm_controls_layout(w);
         w->chrome_dirty = 1;
+        w->client_rect_count = 0;
         w->client_dirty = 1;
     }
 }
@@ -687,24 +803,27 @@ static void wm_client_pointer(wm_window_t* w, uint32 type, sint32 sx,
 
     gfx_event_t ev;
     gfx_event_init_pointer(&ev, type, lx, ly, buttons, wheel);
-    int handled = 0;
+    int widget_handled = 0;
     if (w->widget_tree && w->widget_tree->root) {
         if (w->widget_tree->surface != &w->client_surface) {
             gfx_widget_tree_set_surface(w->widget_tree, &w->client_surface);
         }
         if (gfx_widget_tree_dispatch(w->widget_tree, &ev)) {
-            handled = 1;
+            widget_handled = 1;
         }
     }
+    int app_handled = 0;
     if (w->on_event && w->on_event(w, &ev)) {
-        handled = 1;
+        app_handled = 1;
     }
     if (w->handle_mouse) {
         w->handle_mouse(w, lx, ly, (uint8)buttons);
-        handled = 1;
+        app_handled = 1;
     }
-    if (handled) {
+    if (app_handled) {
         w->client_dirty = 1;
+    } else if (widget_handled) {
+        wm_harvest_client_damage(w);
     }
 }
 
@@ -732,26 +851,29 @@ int wm_dispatch_key(wm_window_t* w, char key) {
     gfx_event_t ev;
     gfx_event_init_key(&ev, GFX_EVENT_KEY_DOWN, wm_keycode_from_char(key),
                        0, key);
-    int handled = 0;
+    int widget_handled = 0;
     if (w->widget_tree && w->widget_tree->root) {
         if (w->widget_tree->surface != &w->client_surface) {
             gfx_widget_tree_set_surface(w->widget_tree, &w->client_surface);
         }
         if (gfx_widget_tree_dispatch(w->widget_tree, &ev)) {
-            handled = 1;
+            widget_handled = 1;
         }
     }
+    int app_handled = 0;
     if (w->on_event && w->on_event(w, &ev)) {
-        handled = 1;
+        app_handled = 1;
     }
     if (w->handle_key) {
         w->handle_key(w, key);
-        handled = 1;
+        app_handled = 1;
     }
-    if (handled) {
+    if (app_handled) {
         w->client_dirty = 1;
+    } else if (widget_handled) {
+        wm_harvest_client_damage(w);
     }
-    return handled;
+    return widget_handled || app_handled;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1385,10 +1507,38 @@ void wm_reconcile(void) {
         if (!w->id) continue;
         if (w->client_dirty) {
             wm_draw_client(w);
+        } else if (w->client_rect_count > 0) {
+            wm_draw_client_rects(w);
         }
         if (w->chrome_dirty) {
             wm_draw_chrome(w);
         }
+    }
+}
+
+void wm_tick(void) {
+    if (!g_wm.active || !g_wm.scene) {
+        return;
+    }
+    uint32 ids[WM_MAX_WINDOWS];
+    uint32 count = 0;
+    for (uint32 i = 0; i < g_wm.order_count; i++) {
+        uint32 slot = g_wm.order[i];
+        if (slot >= WM_MAX_WINDOWS) continue;
+        wm_window_t* w = &g_wm.windows[slot];
+        if (w->id && w->visible && !w->minimized && !w->close_requested &&
+            w->on_event && count < WM_MAX_WINDOWS) {
+            ids[count++] = w->id;
+        }
+    }
+    for (uint32 i = 0; i < count; i++) {
+        wm_window_t* w = wm_window_by_id(ids[i]);
+        if (!w || !w->on_event) continue;
+        gfx_event_t ev;
+        gfx_event_init(&ev, GFX_EVENT_TIMER);
+        ev.timestamp = (uint32)g_timer_ticks;
+        ev.data.timer.id = w->id;
+        (void)w->on_event(w, &ev);
     }
 }
 

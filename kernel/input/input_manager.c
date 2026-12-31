@@ -280,6 +280,9 @@ static void input_emit(const input_event_t* event) {
     q->count++;
 
     g_input.last_source = ev.source;
+    if (ev.type == INPUT_EVENT_KEY_PRESS) {
+        g_input.last_key_code = ev.data.key.keycode;
+    }
     input_log_event(&ev);
 
     for (uint32 i = 0; i < g_input.listener_count; i++) {
@@ -844,6 +847,42 @@ input_source_t input_get_last_source(void) {
 
 void input_get_queue_stats(input_queue_stats_t* out_stats) {
     input_queue_get_stats(out_stats);
+}
+
+uint32 input_get_last_key_code(void) {
+    return g_input.last_key_code;
+}
+
+void input_get_stats(gfx_input_stats_t* out_stats) {
+    if (!out_stats) {
+        return;
+    }
+    memset(out_stats, 0, sizeof(*out_stats));
+    input_queue_stats_t q;
+    input_queue_get_stats(&q);
+    out_stats->queue_capacity = q.capacity;
+    out_stats->queue_depth = q.depth;
+    out_stats->queue_high_water = q.max_depth;
+    out_stats->queue_pushed = q.pushed;
+    out_stats->queue_popped = q.popped;
+    out_stats->queue_overflow = q.overflow;
+    out_stats->queue_dropped = q.dropped;
+    out_stats->queue_coalesced = q.coalesced;
+    out_stats->active_source = g_input.last_source;
+    out_stats->pointer_x = g_input.mouse.x;
+    out_stats->pointer_y = g_input.mouse.y;
+    out_stats->pointer_buttons = (uint32)g_input.mouse.buttons;
+    out_stats->pointer_visible = g_input.mouse.visible;
+    out_stats->last_key_code = g_input.last_key_code;
+    gfx_pointer_stats_t p;
+    gfx_pointer_get_stats(&p);
+    out_stats->pointer_state = p.state;
+    out_stats->pointer_hover_target = p.hover_target;
+    out_stats->pointer_capture_target = p.capture_target;
+    out_stats->pointer_moves = p.moves;
+    out_stats->pointer_presses = p.presses;
+    out_stats->pointer_drags = p.drags;
+    out_stats->pointer_clicks = p.clicks;
 }
 
 // ============================================================================

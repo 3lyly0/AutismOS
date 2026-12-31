@@ -44,6 +44,15 @@ typedef enum {
 typedef struct gfx_scene gfx_scene_t;
 typedef struct wm_window_s wm_window_t;
 
+#define WM_MAX_CLIENT_RECTS 16
+
+typedef struct wm_stats {
+    uint32 window_count;
+    uint32 focused_id;
+    uint32 order_count;
+    uint32 order_ids[WM_MAX_WINDOWS];
+} wm_stats_t;
+
 typedef void (*wm_draw_fn)(wm_window_t* w, gfx_surface_t* client);
 typedef int (*wm_event_fn)(wm_window_t* w, const gfx_event_t* event);
 typedef void (*wm_resize_fn)(wm_window_t* w, uint32 client_w,
@@ -101,6 +110,9 @@ struct wm_window_s {
 
     gfx_window_controls_t controls;
     gfx_widget_tree_t controls_tree;
+
+    gfx_rect_t client_rects[WM_MAX_CLIENT_RECTS];
+    uint32 client_rect_count;
 };
 
 /* Lifecycle and scene integration. */
@@ -114,6 +126,8 @@ void wm_set_workspace(sint32 x, sint32 y, uint32 w, uint32 h);
 void wm_set_layout(const gfx_layout_t* layout);
 void wm_apply_theme(void);
 void wm_reconcile(void);
+void wm_tick(void);
+void wm_get_stats(wm_stats_t* out);
 
 /* Window management. */
 wm_window_t* wm_create_window(const char* title, uint32 x, uint32 y,
@@ -138,6 +152,7 @@ void wm_get_client_origin(const wm_window_t* w, sint32* x, sint32* y);
 uint32 wm_client_width(const wm_window_t* w);
 uint32 wm_client_height(const wm_window_t* w);
 void wm_invalidate_client(wm_window_t* w);
+void wm_invalidate_client_rect(wm_window_t* w, gfx_rect_t rect);
 void wm_invalidate_chrome(wm_window_t* w);
 
 /* Status line and debug getters. */

@@ -1,0 +1,207 @@
+# Multi-window proof: File Manager + System/Debug Viewer.
+wait [app] registered=2
+wait [fm] selftest PASS
+wait SYSMON: selftest PASS
+wait WM: selftest PASS
+wait GUI: widget selftest PASS
+sleep 500
+
+# Launch File Manager from the start menu (first app row).
+move -508 385
+sleep 150
+move -84 0
+sleep 150
+click left
+sleep 400
+move 74 -118
+sleep 200
+click left
+sleep 900
+wait [app] launch id=file-manager window=1
+expect [fm] root / entries=5
+
+# Launch System/Debug Viewer from the start menu (second app row).
+move -74 118
+sleep 150
+click left
+sleep 400
+move 74 -96
+sleep 200
+click left
+sleep 900
+wait [app] launch id=sysmon window=2
+expect [sysmon] open window=2
+shot both-before.ppm
+assert-nonuniform both-before.ppm 64 40 1024 640
+assert-nonuniform both-before.ppm 700 120 500 480
+assert-nonuniform both-before.ppm 0 770 1280 30
+
+# Visit every viewer tab; leave the live Frame section active.
+move 400 -300
+sleep 150
+move 307 -226
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Frame
+sleep 300
+shot sysmon-frame.ppm
+assert-nonuniform sysmon-frame.ppm 709 178 482 371
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Memory
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Input
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Windows
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=VFS
+shot sysmon-vfs.ppm
+assert-nonuniform sysmon-vfs.ppm 709 178 482 371
+move -200 0
+sleep 120
+move -200 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Display
+move 80 0
+sleep 200
+click left
+sleep 300
+expect [sysmon] tab=Frame
+
+# Refresh button.
+move -74 200
+sleep 120
+move 0 201
+sleep 200
+click left
+sleep 300
+expect [sysmon] refresh
+
+# Cycle Theme from the viewer: both windows and desktop chrome update.
+move 112 0
+sleep 200
+click left
+sleep 300
+expect [gui] theme=default-light
+expect [sysmon] theme-cycle=default-light
+sleep 700
+shot theme-light.ppm
+assert-region-differs both-before.ppm theme-light.ppm 65 65 500 200
+assert-region-differs both-before.ppm theme-light.ppm 709 152 480 300
+assert-region-differs both-before.ppm theme-light.ppm 300 770 400 20
+
+# Resize System Monitor while its stats update, then check the live readout.
+move 325 28
+sleep 150
+drag left -180 -180 18 0.01
+sleep 500
+expect [wm] drag-start id=2 region=resize
+expect [wm] resize id=2 w=320 h=300
+expect [wm] drag-end id=2
+shot sysmon-resized.ppm
+assert-nonuniform sysmon-resized.ppm 700 120 320 300
+assert-nonuniform sysmon-resized.ppm 64 40 1024 640
+shot sysmon-live-a.ppm
+sleep 1400
+shot sysmon-live-b.ppm
+assert-region-differs sysmon-live-a.ppm sysmon-live-b.ppm 720 180 280 160
+
+# Drag System Monitor over File Manager; capture a frame-stats sample.
+move -152 -280
+sleep 200
+drag left -600 0 300 0.005
+sleep 700
+expect [wm] drag-start id=2 region=titlebar
+expect [wm] move id=2 x=100 y=120
+expect [wm] drag-end id=2
+expect [gui] frame=
+shot overlap.ppm
+assert-nonuniform overlap.ppm 100 120 320 300
+assert-nonuniform overlap.ppm 64 40 1024 640
+
+# Move System Monitor away to the right side.
+drag left 760 180 10 0.005
+sleep 500
+expect [wm] move id=2 x=860 y=300
+expect [wm] drag-end id=2
+shot sysmon-moved.ppm
+assert-nonuniform sysmon-moved.ppm 860 300 320 300
+
+# Resize File Manager while System Monitor keeps refreshing.
+move 60 180
+sleep 150
+move 0 180
+sleep 200
+drag left -400 -100 20
+sleep 600
+expect [wm] drag-start id=1 region=resize
+expect [wm] resize id=1 w=624 h=540
+expect [wm] drag-end id=1
+shot fm-resized.ppm
+assert-nonuniform fm-resized.ppm 64 40 624 540
+assert-nonuniform fm-resized.ppm 860 300 320 300
+
+# Maximize and restore System Monitor.
+move 300 -200
+sleep 150
+move 171 -60
+sleep 200
+click left
+sleep 500
+expect [wm] maximize id=2 x=4 y=4 w=1272 h=762
+shot sysmon-maximized.ppm
+assert-nonuniform sysmon-maximized.ppm 4 4 1272 762
+move 96 -296
+sleep 200
+click left
+sleep 500
+expect [wm] restore id=2 x=860 y=300 w=320 h=300
+shot sysmon-restored.ppm
+assert-nonuniform sysmon-restored.ppm 860 300 320 300
+
+# Close File Manager: System Monitor and the desktop remain live.
+move -285 36
+sleep 150
+move -285 0
+sleep 200
+click left
+sleep 500
+expect [wm] close id=1
+expect [fm] close
+shot after-close-fm.ppm
+assert-nonuniform after-close-fm.ppm 860 300 320 300
+assert-nonuniform after-close-fm.ppm 0 770 1280 30
+assert-region-differs sysmon-restored.ppm after-close-fm.ppm 80 60 560 480
+shot after-close-a.ppm
+sleep 1400
+shot after-close-b.ppm
+assert-region-differs after-close-a.ppm after-close-b.ppm 880 360 260 140
+
+# Close System Monitor: desktop is intact and the serial log stays clean.
+move 246 130
+sleep 150
+move 246 130
+sleep 200
+click left
+sleep 600
+expect [wm] close id=2
+expect [sysmon] close
+shot desktop-clean.ppm
+assert-nonuniform desktop-clean.ppm 0 770 1280 30
+assert-region-differs after-close-b.ppm desktop-clean.ppm 900 330 240 240
+expect [gui] frame=
+expect-clean

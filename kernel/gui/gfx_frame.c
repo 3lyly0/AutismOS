@@ -1,4 +1,5 @@
 #include "gfx_compositor.h"
+#include "gfx_stats.h"
 #include "video.h"
 #include "string.h"
 
@@ -79,6 +80,41 @@ uint32 gfx_frame_max_ms(void) {
 
 uint32 gfx_frame_coalesced(void) {
     return g_frame.coalesced;
+}
+
+void gfx_frame_get_stats(gfx_frame_stats_t* out) {
+    if (!out) {
+        return;
+    }
+    gfx_compositor_stats_t st;
+    gfx_compositor_get_stats(&st);
+    memset(out, 0, sizeof(*out));
+    out->fps = g_frame.fps;
+    out->avg_ms = g_frame.interval_count ?
+        (g_frame.interval_sum_ms / g_frame.interval_count) : 0u;
+    out->max_ms = g_frame.interval_max_ms;
+    out->last_composite_ticks = st.composite_ticks;
+    out->last_present_ticks = st.present_ticks;
+    out->periodic_frames = st.periodic_frames;
+    out->full_frames = st.full_frames;
+    out->dirty_frames = st.dirty_frames;
+    out->dirty_rects = st.rects;
+    out->dirty_pixels = st.presented_pixels;
+    out->coalesced = g_frame.coalesced;
+    out->full_redraws = st.full_frames;
+}
+
+void gfx_stats_snapshot(gfx_stats_t* out) {
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    gfx_display_get_stats(&out->display);
+    gfx_frame_get_stats(&out->frame);
+    gfx_alloc_get_stats(&out->alloc);
+    input_get_stats(&out->input);
+    wm_get_stats(&out->wm);
+    out->mount_count = vfs_enumerate_mounts(out->mounts, VFS_MAX_MOUNTS);
 }
 
 static void frame_log_stats(void) {

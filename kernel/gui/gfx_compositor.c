@@ -289,6 +289,12 @@ static int compositor_core_render(compositor_core_t* c, uint8 present) {
     c->stats.composite_ticks = (uint32)(composite_end - composite_start);
     c->stats.present_ticks = (uint32)(present_end - composite_end);
     c->stats.full = full;
+    c->stats.periodic_frames++;
+    if (full) {
+        c->stats.full_frames++;
+    } else {
+        c->stats.dirty_frames++;
+    }
     return 1;
 }
 

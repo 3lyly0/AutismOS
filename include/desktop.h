@@ -68,6 +68,7 @@ void desktop_activate(void);
 /* Check whether keyboard/mouse input should target the desktop shell */
 uint8 is_desktop_mode(void);
 void desktop_set_dirty(void);
+void desktop_request_theme_apply(void);
 const desktop_chrome_t* desktop_get_chrome(void);
 
 /* Get desktop state */
