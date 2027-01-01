@@ -677,9 +677,9 @@ static const vfs_ops_t g_fake_mnt_ops = {
 };
 
 static int selftest_fail(const char *what) {
-    print("VFS: selftest FAIL: ");
-    print(what);
-    print("\n");
+    debug_print("VFS: selftest FAIL: ");
+    debug_print(what);
+    debug_print("\n");
     return -EIO;
 }
 
@@ -950,6 +950,6 @@ int vfs_selftest(void) {
     SELFTEST_CHECK(vfs_lookup("/hello.txt", &node) == -ENOENT,
                    "lookup after reset");
 
-    print("VFS: selftest PASS\n");
+    debug_print("VFS: selftest PASS\n");
     return VFS_OK;
 }

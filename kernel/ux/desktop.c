@@ -13,7 +13,6 @@
 #include "gfx_alloc.h"
 #include "gfx_pointer.h"
 #include "ux.h"
-#include "xhci.h"
 #include "app.h"
 
 /*
@@ -93,13 +92,12 @@ static struct {
     uint32 screen_h;
     gfx_layout_t layout;
     uint8 taskbar_dirty;
+    uint8 taskbar_tight_dirty;
     uint8 wallpaper_dirty;
     uint8 menu_dirty;
     uint8 vfs_dirty;
     uint8 pause_dirty;
     uint8 menu_visible;
-    uint8 usb_initialized;
-    uint32 usb_version;
     uint32 pause_generation;
     uint32 taskbar_button_ids[MAX_WINDOWS];
     gfx_cursor_sprite_t cursor_sprite;
@@ -138,10 +136,6 @@ static struct {
     gfx_label_t vfs_labels[VFS_OVERLAY_MAX_LINES];
     gfx_widget_tree_t vfs_tree;
 
-    gfx_surface_t usb_overlay;
-    gfx_damage_t usb_damage;
-    uint32 usb_node;
-
     uint32 pause_bg_node;
     gfx_surface_t pause_label;
     gfx_damage_t pause_label_damage;
@@ -174,6 +168,7 @@ static void desktop_launch_demo_windows(void);
 static int point_in_rect(sint32 x, sint32 y, sint32 rx, sint32 ry, sint32 rw, sint32 rh);
 static void desktop_get_workspace_rect(rect_t* rect);
 static void desktop_mark_taskbar_dirty(void);
+static void desktop_mark_taskbar_start_dirty(void);
 static void desktop_mark_window_dirty(window_t* w);
 static void desktop_wm_changed(void* user_data);
 static int native_shell_init(void);
@@ -188,7 +183,6 @@ static void native_draw_wallpaper_surface(void);
 static void native_draw_taskbar_surface(void);
 static void native_draw_menu_surface(void);
 static void native_draw_vfs_surface(void);
-static void native_draw_usb_overlay_surface(void);
 static void native_draw_pause_label_surface(void);
 static void native_cursor_build(void);
 static uint32 native_pointer_hit_test(sint32 x, sint32 y, void* user_data);
@@ -247,6 +241,17 @@ static void desktop_mark_taskbar_dirty(void) {
     g_desktop.needs_redraw = 1;
 }
 
+/* Launcher open/close only changes the Start button visual and the menu node
+ * visibility; mark just the Start widget bounds so the taskbar is repainted
+ * with a tight clip instead of a full-surface redraw. */
+static void desktop_mark_taskbar_start_dirty(void) {
+    if (g_native.active) {
+        g_native.taskbar_tight_dirty = 1;
+        gfx_widget_invalidate(&g_native.taskbar_start.base, &g_native.taskbar);
+    }
+    g_desktop.needs_redraw = 1;
+}
+
 static void desktop_mark_window_dirty(window_t* w) {
     if (!w) return;
     if (wm_available()) {
@@ -268,7 +273,7 @@ static void desktop_wm_changed(void* user_data) {
 
 static void desktop_toggle_launcher(void) {
     g_desktop.start_menu_open = !g_desktop.start_menu_open;
-    desktop_mark_taskbar_dirty();
+    desktop_mark_taskbar_start_dirty();
 }
 // ============================================================================
 // Theme, Layout and Widget Trees
@@ -375,7 +380,7 @@ static void native_menu_app_activate(gfx_widget_t* widget, void* user_data) {
     if (idx >= app_count()) return;
     if (g_desktop.start_menu_open) {
         g_desktop.start_menu_open = 0;
-        desktop_mark_taskbar_dirty();
+        desktop_mark_taskbar_start_dirty();
     }
     wm_window_t* w = app_launch(idx);
     if (w) {
@@ -784,6 +789,34 @@ static void native_draw_taskbar_surface(void) {
                          gfx_theme_get(), &g_native.layout);
 }
 
+/* Repaint only the taskbar regions invalidated by widget dispatch/hover so
+ * damage stays tight (e.g. just the Start button when the menu toggles). */
+static void native_redraw_taskbar_tight(void) {
+    gfx_surface_t* s = &g_native.taskbar;
+    if (!s->pixels || !s->damage) return;
+    if (s->damage->full) {
+        native_draw_taskbar_surface();
+        return;
+    }
+    uint32 n = s->damage->count;
+    if (n == 0) return;
+    gfx_rect_t rects[GFX_DAMAGE_MAX_RECTS];
+    if (n > GFX_DAMAGE_MAX_RECTS) n = GFX_DAMAGE_MAX_RECTS;
+    for (uint32 i = 0; i < n; i++) {
+        rects[i] = s->damage->rects[i];
+    }
+    native_layout_taskbar_tree();
+    const gfx_theme_t* theme = gfx_theme_get();
+    const gfx_layout_t* L = &g_native.layout;
+    for (uint32 i = 0; i < n; i++) {
+        gfx_rect_t r = rects[i];
+        if (r.w == 0 || r.h == 0) continue;
+        gfx_surface_set_clip(s, r);
+        gfx_widget_tree_draw(&g_native.taskbar_tree, s, theme, L);
+    }
+    gfx_surface_reset_clip(s);
+}
+
 static void native_draw_menu_surface(void) {
     gfx_surface_t* s = &g_native.menu;
     if (!s->pixels) return;
@@ -800,36 +833,6 @@ static void native_draw_vfs_surface(void) {
     gfx_surface_reset_clip(s);
     gfx_widget_tree_draw(&g_native.vfs_tree, s,
                          gfx_theme_get(), &g_native.layout);
-}
-
-static void native_draw_usb_overlay_surface(void) {
-    gfx_surface_t* s = &g_native.usb_overlay;
-    if (!s->pixels) return;
-    native_clear_transparent(s);
-    const char* text = usb_get_status_text();
-    if (!text) return;
-    const gfx_theme_t* theme = gfx_theme_get();
-    const gfx_layout_t* L = &g_native.layout;
-    uint32 scale = (L->font_scale ? L->font_scale : 1u) * 2u;
-    uint32 line_h = gfx_text_height(scale) + (L->padding_small ? L->padding_small : 4u);
-    gfx_rect_t bounds = gfx_rect_make(0, 0, s->width, s->height);
-    uint32 line = 0;
-    const char* p = text;
-    while (*p && line < 32) {
-        char tmp[160];
-        uint32 n = 0;
-        while (*p && *p != '\n') {
-            if (n + 1 < sizeof(tmp)) tmp[n++] = *p;
-            p++;
-        }
-        tmp[n] = '\0';
-        if (*p == '\n') p++;
-        if (n > 0) {
-            gfx_text_clipped(s, bounds, 0, (sint32)(line * line_h), tmp,
-                             theme->colors.accent, scale);
-        }
-        line++;
-    }
 }
 
 static void native_cursor_build(void) {
@@ -955,7 +958,7 @@ static void desktop_handle_key_impl(char key) {
     if (g_desktop.start_menu_open) {
         if (key == 27) {
             g_desktop.start_menu_open = 0;
-            desktop_mark_taskbar_dirty();
+            desktop_mark_taskbar_start_dirty();
             return;
         }
     }
@@ -990,7 +993,8 @@ static int native_dispatch_taskbar_event(uint32 type, sint32 sx, sint32 sy,
     gfx_widget_t* old_hover = g_native.taskbar_tree.hovered;
     int handled = gfx_widget_tree_dispatch(&g_native.taskbar_tree, &ev);
     if (handled || old_hover != g_native.taskbar_tree.hovered) {
-        g_native.taskbar_dirty = 1;
+        g_native.taskbar_tight_dirty = 1;
+        g_desktop.needs_redraw = 1;
     }
     return handled;
 }
@@ -1147,7 +1151,8 @@ static void native_pointer_update_visuals(sint32 x, sint32 y,
         gfx_widget_t* old_hover = g_native.taskbar_tree.hovered;
         (void)gfx_widget_tree_dispatch(&g_native.taskbar_tree, &ev);
         if (old_hover != g_native.taskbar_tree.hovered) {
-            g_native.taskbar_dirty = 1;
+            g_native.taskbar_tight_dirty = 1;
+            g_desktop.needs_redraw = 1;
         }
     }
     if (wm_available()) {
@@ -1166,14 +1171,15 @@ static void native_pointer_press(const gfx_pointer_event_t* event) {
     if (kind == PTR_TARGET_TASKBAR_WIDGET) {
         if (native_dispatch_taskbar_event(GFX_EVENT_POINTER_DOWN,
                                           x, y, buttons, 0)) {
-            g_native.taskbar_dirty = 1;
+            g_native.taskbar_tight_dirty = 1;
+            g_desktop.needs_redraw = 1;
         }
         return;
     }
     if (kind == PTR_TARGET_MENU_MODAL) {
         if (g_desktop.start_menu_open) {
             g_desktop.start_menu_open = 0;
-            desktop_mark_taskbar_dirty();
+            desktop_mark_taskbar_start_dirty();
         }
         return;
     }
@@ -1228,7 +1234,8 @@ static void native_pointer_release(const gfx_pointer_event_t* event) {
             g_native.taskbar_tree.captured) {
             (void)native_dispatch_taskbar_event(GFX_EVENT_POINTER_UP,
                                                 x, y, buttons, 0);
-            g_native.taskbar_dirty = 1;
+            g_native.taskbar_tight_dirty = 1;
+            g_desktop.needs_redraw = 1;
         }
         return;
     }
@@ -1280,7 +1287,8 @@ static void native_pointer_cancel_event(const gfx_pointer_event_t* event) {
         gfx_event_init_pointer(&up, GFX_EVENT_POINTER_UP,
                                -10000, -10000, 0, 0);
         (void)gfx_widget_tree_dispatch(&g_native.taskbar_tree, &up);
-        g_native.taskbar_dirty = 1;
+        g_native.taskbar_tight_dirty = 1;
+        g_desktop.needs_redraw = 1;
     }
     wm_pointer_cancel();
     desktop_set_dirty();
@@ -1429,13 +1437,6 @@ static void native_place_layers(gfx_scene_t* scene) {
                              margin, margin * 2);
     }
 
-    if (g_native.usb_node != 0) {
-        (void)gfx_scene_resize(scene, g_native.usb_node,
-                               g_native.usb_overlay.width,
-                               g_native.usb_overlay.height);
-        (void)gfx_scene_move(scene, g_native.usb_node, margin, margin);
-    }
-
     if (g_native.pause_label_node != 0) {
         (void)gfx_scene_resize(scene, g_native.pause_label_node,
                                g_native.pause_label.width,
@@ -1455,12 +1456,12 @@ static void native_shell_fail(void) {
     }
     gfx_scene_t* scene = gfx_compositor_available() ? gfx_compositor_scene() : NULL;
     if (scene) {
-        uint32 nodes[7] = {
+        uint32 nodes[6] = {
             g_native.wallpaper_node, g_native.taskbar_node, g_native.menu_node,
-            g_native.vfs_node, g_native.usb_node, g_native.pause_bg_node,
+            g_native.vfs_node, g_native.pause_bg_node,
             g_native.pause_label_node
         };
-        for (uint32 i = 0; i < 7; i++) {
+        for (uint32 i = 0; i < 6; i++) {
             if (nodes[i] != 0) {
                 (void)gfx_scene_remove(scene, nodes[i]);
             }
@@ -1473,7 +1474,6 @@ static void native_shell_fail(void) {
     native_release_surface(&g_native.taskbar);
     native_release_surface(&g_native.menu);
     native_release_surface(&g_native.vfs_overlay);
-    native_release_surface(&g_native.usb_overlay);
     native_release_surface(&g_native.pause_label);
     memset(&g_native, 0, sizeof(g_native));
 }
@@ -1512,12 +1512,6 @@ static int native_shell_init(void) {
     uint32 pw = 1, ph = 1;
     native_pause_measure(&pw, &ph);
 
-    uint32 usb_w = sw > 16 ? sw - 16 : sw;
-    uint32 usb_h = sh > 16 ? sh - 16 : sh;
-    if (usb_h > 576) usb_h = 576;
-    if (usb_w == 0) usb_w = 1;
-    if (usb_h == 0) usb_h = 1;
-
     if (native_layer_alloc(&g_native.wallpaper, &g_native.wallpaper_damage,
                            sw, sh) != 0) {
         goto fail;
@@ -1534,10 +1528,6 @@ static int native_shell_init(void) {
                            vw, vh) != 0) {
         goto fail;
     }
-    if (native_layer_alloc(&g_native.usb_overlay, &g_native.usb_damage,
-                           usb_w, usb_h) != 0) {
-        goto fail;
-    }
     if (native_layer_alloc(&g_native.pause_label, &g_native.pause_label_damage,
                            pw, ph) != 0) {
         goto fail;
@@ -1549,10 +1539,9 @@ static int native_shell_init(void) {
     native_draw_taskbar_surface();
     native_draw_menu_surface();
     native_draw_vfs_surface();
-    native_clear_transparent(&g_native.usb_overlay);
     native_draw_pause_label_surface();
 
-    /* Base layer order: wallpaper, taskbar, menu, [windows], VFS, USB,
+    /* Base layer order: wallpaper, taskbar, menu, [windows], VFS,
      * pause overlay.  The software cursor is a compositor overlay above all
      * scene nodes and is never added to the scene. */
     g_native.wallpaper_node = gfx_scene_add_surface(scene, &g_native.wallpaper,
@@ -1576,10 +1565,6 @@ static int native_shell_init(void) {
     g_native.vfs_node = gfx_scene_add_surface(scene, &g_native.vfs_overlay,
                                               margin, margin * 2, 255, 1);
     if (g_native.vfs_node == 0) goto fail;
-
-    g_native.usb_node = gfx_scene_add_surface(scene, &g_native.usb_overlay,
-                                              margin, margin, 255, 1);
-    if (g_native.usb_node == 0) goto fail;
 
     g_native.pause_bg_node = gfx_scene_add_color(
         scene, gfx_rect_make(0, 0, sw, sh), GFX_COLOR_BLACK, 255, 0);
@@ -1611,9 +1596,8 @@ static int native_shell_init(void) {
                               input_get_mouse_x(), input_get_mouse_y(), 1u);
 
     g_native.pause_generation = ux_pause_generation();
-    g_native.usb_initialized = 0;
-    g_native.usb_version = 0;
     g_native.taskbar_dirty = 0;
+    g_native.taskbar_tight_dirty = 0;
     g_native.wallpaper_dirty = 0;
     g_native.menu_dirty = 0;
     g_native.vfs_dirty = 0;
@@ -1660,20 +1644,12 @@ static void native_apply_theme(void) {
     uint32 pw = 1, ph = 1;
     native_pause_measure(&pw, &ph);
 
-    uint32 usb_w = sw > 16u ? sw - 16u : sw;
-    uint32 usb_h = sh > 16u ? sh - 16u : sh;
-    if (usb_h > 576u) usb_h = 576u;
-    if (usb_w == 0) usb_w = 1;
-    if (usb_h == 0) usb_h = 1;
-
     (void)native_resize_layer(&g_native.taskbar, &g_native.taskbar_damage,
                               scene, g_native.taskbar_node, sw, th);
     (void)native_resize_layer(&g_native.menu, &g_native.menu_damage,
                               scene, g_native.menu_node, mw, mh);
     (void)native_resize_layer(&g_native.vfs_overlay, &g_native.vfs_damage,
                               scene, g_native.vfs_node, vw, vh);
-    (void)native_resize_layer(&g_native.usb_overlay, &g_native.usb_damage,
-                              scene, g_native.usb_node, usb_w, usb_h);
     (void)native_resize_layer(&g_native.pause_label,
                               &g_native.pause_label_damage,
                               scene, g_native.pause_label_node, pw, ph);
@@ -1686,7 +1662,6 @@ static void native_apply_theme(void) {
     native_draw_taskbar_surface();
     native_draw_menu_surface();
     native_draw_vfs_surface();
-    native_draw_usb_overlay_surface();
     native_draw_pause_label_surface();
 
     /* Force damage on every retained background/layer surface so the
@@ -1696,7 +1671,6 @@ static void native_apply_theme(void) {
     gfx_surface_mark_all_dirty(&g_native.taskbar);
     gfx_surface_mark_all_dirty(&g_native.menu);
     gfx_surface_mark_all_dirty(&g_native.vfs_overlay);
-    gfx_surface_mark_all_dirty(&g_native.usb_overlay);
     gfx_surface_mark_all_dirty(&g_native.pause_label);
 
     native_place_layers(scene);
@@ -1706,6 +1680,7 @@ static void native_apply_theme(void) {
 
     g_native.wallpaper_dirty = 0;
     g_native.taskbar_dirty = 0;
+    g_native.taskbar_tight_dirty = 0;
     g_native.menu_dirty = 0;
     g_native.vfs_dirty = 0;
     g_native.pause_dirty = 0;
@@ -1739,6 +1714,10 @@ static void desktop_native_reconcile(void) {
     if (g_native.taskbar_dirty) {
         native_draw_taskbar_surface();
         g_native.taskbar_dirty = 0;
+        g_native.taskbar_tight_dirty = 0;
+    } else if (g_native.taskbar_tight_dirty) {
+        native_redraw_taskbar_tight();
+        g_native.taskbar_tight_dirty = 0;
     }
     if (g_native.menu_dirty) {
         native_draw_menu_surface();
@@ -1759,13 +1738,6 @@ static void desktop_native_reconcile(void) {
     }
 
     native_place_layers(scene);
-
-    uint32 usb_ver = usb_get_status_version();
-    if (!g_native.usb_initialized || usb_ver != g_native.usb_version) {
-        native_draw_usb_overlay_surface();
-        g_native.usb_version = usb_ver;
-        g_native.usb_initialized = 1;
-    }
 
     uint32 pgen = ux_pause_generation();
     if (pgen != g_native.pause_generation) {

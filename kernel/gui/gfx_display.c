@@ -171,9 +171,31 @@ void gfx_display_present_rect(gfx_rect_t rect) {
         const gfx_color_t* srow = src + (uint64)y * stride;
         volatile uint8* drow = g_display.fb + (uint64)y * g_display.pitch;
         if (fast_standard) {
-            volatile uint32* dst = (volatile uint32*)(drow + (uint64)x0 * 4u);
-            for (uint32 x = x0; x < x1; x++) {
-                dst[x - x0] = srow[x] & 0x00FFFFFFu;
+            /* XRGB8888: batch 4 masked pixels into two 64-bit VRAM stores
+             * with 8-byte destination alignment and scalar head/tail edges. */
+            const uint32 mask = 0x00FFFFFFu;
+            uint32 x = x0;
+            volatile uint8* dst = drow + (uint64)x0 * 4u;
+            while (x < x1 && (((uintptr)dst) & 7u) != 0) {
+                *(volatile uint32*)dst = srow[x] & mask;
+                dst += 4;
+                x++;
+            }
+            while (x1 - x >= 4u) {
+                uint64 lo = (uint64)(srow[x] & mask) |
+                            ((uint64)(srow[x + 1u] & mask) << 32);
+                uint64 hi = (uint64)(srow[x + 2u] & mask) |
+                            ((uint64)(srow[x + 3u] & mask) << 32);
+                volatile uint64* q = (volatile uint64*)dst;
+                q[0] = lo;
+                q[1] = hi;
+                dst += 16;
+                x += 4u;
+            }
+            while (x < x1) {
+                *(volatile uint32*)dst = srow[x] & mask;
+                dst += 4;
+                x++;
             }
         } else {
             for (uint32 x = x0; x < x1; x++) {

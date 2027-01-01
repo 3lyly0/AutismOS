@@ -175,9 +175,9 @@ static int blk_test_verify(const uint8_t *buf, size_t len, size_t ram_offset) {
 }
 
 static int blk_selftest_fail(const char *what) {
-    print("BLK: selftest FAIL: ");
-    print(what);
-    print("\n");
+    debug_print("BLK: selftest FAIL: ");
+    debug_print(what);
+    debug_print("\n");
     return -EIO;
 }
 
@@ -343,6 +343,6 @@ int blk_selftest(void) {
     blk_init();
     BLK_SELFTEST_CHECK(blk_find("ram0") == NULL, "registry reset");
 
-    print("BLK: selftest PASS\n");
+    debug_print("BLK: selftest PASS\n");
     return VFS_OK;
 }

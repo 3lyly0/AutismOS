@@ -14,7 +14,7 @@
  *   /etc/version 18 B  "autismos 0.64-p34\n"
  *   /big.bin     5000 B pattern (i*37+11)&0xFF, read in bounded chunks
  *
- * Serial output is produced by print(); a compact status panel is cached and
+ * Serial output is produced by debug_print(); a compact status panel is cached and
  * drawn by desktop_draw() on every repaint so it survives the desktop loop.
  * The demo never panics on failure.
  */
@@ -144,10 +144,10 @@ static void demo_print_content(const char *label, const uint8_t *buf,
         g_demo_text[oi++] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : '?';
     }
     g_demo_text[oi] = '\0';
-    print(label);
-    print("\"");
-    print(g_demo_text);
-    print("\"\n");
+    debug_print(label);
+    debug_print("\"");
+    debug_print(g_demo_text);
+    debug_print("\"\n");
 }
 
 /* Read a small file, verify exact length/bytes and confirm EOF. */
@@ -255,11 +255,11 @@ static int demo_fail(const char *where, int rc) {
     demo_line_copy(2, demo_err_name(rc));
     g_demo_line_count = 3u;
     g_demo_status = 2u;
-    print("VFS: FAIL ");
-    print(where);
-    print(" rc=");
-    print(demo_err_name(rc));
-    print("\n");
+    debug_print("VFS: FAIL ");
+    debug_print(where);
+    debug_print(" rc=");
+    debug_print(demo_err_name(rc));
+    debug_print("\n");
     return rc != 0 ? rc : -EIO;
 }
 
@@ -276,7 +276,7 @@ int vfs_boot_demo(void) {
         demo_line_copy(1, "desktop continues");
         g_demo_line_count = 2u;
         g_demo_status = 3u;
-        print("VFS: demo skipped (no bootfs)\n");
+        debug_print("VFS: demo skipped (no bootfs)\n");
         return rc != VFS_OK ? rc : -ENOTDIR;
     }
 
@@ -284,30 +284,30 @@ int vfs_boot_demo(void) {
     uint32_t index = 0;
     uint32_t root_count = 0;
     vfs_dirent_t de;
-    print("VFS: initrd root:");
+    debug_print("VFS: initrd root:");
     while (root_count < VFS_DEMO_ROOT_MAX) {
         rc = vfs_readdir("/", &de, &index);
         if (rc == -ENOENT)
             break;
         if (rc != VFS_OK)
             return demo_fail("readdir /", rc);
-        print(" ");
-        print(de.name);
+        debug_print(" ");
+        debug_print(de.name);
         if (de.type == VFS_TYPE_DIR)
-            print("/");
+            debug_print("/");
         root_count++;
     }
-    print("\n");
+    debug_print("\n");
 
     demo_line_copy(1, "initrd: ");
     demo_line_append_u64(1, root_count);
     demo_line_append(1, " root entries");
 
     char num[24];
-    print("VFS: initrd root entries=");
+    debug_print("VFS: initrd root entries=");
     demo_put_u64(num, root_count);
-    print(num);
-    print("\n");
+    debug_print(num);
+    debug_print("\n");
 
     /* /hello.txt */
     size_t hello_len = 0;
@@ -317,10 +317,10 @@ int vfs_boot_demo(void) {
     if (rc != VFS_OK)
         return demo_fail("read /hello.txt", rc);
 
-    print("VFS: /hello.txt size=");
+    debug_print("VFS: /hello.txt size=");
     demo_put_u64(num, (uint64_t)hello_len);
-    print(num);
-    print(" bytes=PASS\n");
+    debug_print(num);
+    debug_print(" bytes=PASS\n");
     demo_print_content("VFS: content: ", g_demo_small, hello_len);
 
     demo_line_copy(2, "/hello.txt ");
@@ -335,10 +335,10 @@ int vfs_boot_demo(void) {
     if (rc != VFS_OK)
         return demo_fail("read /etc/version", rc);
 
-    print("VFS: /etc/version size=");
+    debug_print("VFS: /etc/version size=");
     demo_put_u64(num, (uint64_t)version_len);
-    print(num);
-    print(" bytes=PASS\n");
+    debug_print(num);
+    debug_print(" bytes=PASS\n");
     demo_print_content("VFS: version: ", g_demo_small, version_len);
 
     demo_line_copy(3, "/etc/version ");
@@ -352,13 +352,13 @@ int vfs_boot_demo(void) {
     if (rc != VFS_OK)
         return demo_fail("read /big.bin", rc);
 
-    print("VFS: /big.bin size=");
+    debug_print("VFS: /big.bin size=");
     demo_put_u64(num, big_size);
-    print(num);
-    print(" bytes=");
+    debug_print(num);
+    debug_print(" bytes=");
     demo_put_u64(num, big_size);
-    print(num);
-    print(" pattern=PASS\n");
+    debug_print(num);
+    debug_print(" pattern=PASS\n");
 
     demo_line_copy(4, "/big.bin ");
     demo_line_append_u64(4, big_size);
@@ -368,7 +368,7 @@ int vfs_boot_demo(void) {
     demo_line_copy(0, "VFS: PASS");
     g_demo_line_count = VFS_DEMO_LINES;
     g_demo_status = 1u;
-    print("VFS: PASS\n");
+    debug_print("VFS: PASS\n");
     return VFS_OK;
 }
 

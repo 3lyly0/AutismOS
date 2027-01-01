@@ -630,7 +630,7 @@ int ramdisk_boot_init(void) {
     if (!mod)
         mod = boot_module_find("bootfs");
     if (!mod) {
-        print("VFS: no bootfs\n");
+        debug_print("VFS: no bootfs\n");
         return -ENOENT;
     }
 
@@ -638,24 +638,24 @@ int ramdisk_boot_init(void) {
     int rc = ramdisk_parse(&g_boot_rd, (const void *)(uintptr_t)mod->start,
                            mod->size);
     if (rc != VFS_OK) {
-        print("ramdisk: invalid archive (");
-        print(mod->name);
-        print(")\n");
+        debug_print("ramdisk: invalid archive (");
+        debug_print(mod->name);
+        debug_print(")\n");
         return rc;
     }
 
     char num[12];
-    print("ramdisk: ");
+    debug_print("ramdisk: ");
     itoa(num, 'd', (int)g_boot_rd.file_count);
-    print(num);
-    print(" files, ");
+    debug_print(num);
+    debug_print(" files, ");
     itoa(num, 'd', (int)g_boot_rd.dir_count);
-    print(num);
-    print(" dirs\n");
+    debug_print(num);
+    debug_print(" dirs\n");
 
     rc = vfs_mount("/", &g_ramdisk_ops, &g_boot_rd);
     if (rc != VFS_OK) {
-        print("ramdisk: VFS mount failed\n");
+        debug_print("ramdisk: VFS mount failed\n");
         ramdisk_destroy(&g_boot_rd);
         return rc;
     }
@@ -669,9 +669,9 @@ int ramdisk_boot_init(void) {
  * ============================================================================ */
 
 static int rd_selftest_fail(const char *what) {
-    print("ramdisk: selftest FAIL: ");
-    print(what);
-    print("\n");
+    debug_print("ramdisk: selftest FAIL: ");
+    debug_print(what);
+    debug_print("\n");
     return -EIO;
 }
 
@@ -895,7 +895,7 @@ static int rd_selftest_parse(void) {
     RD_TEST(t.file_count == 1 && t.dir_count == 0, "end-block archive counts");
     ramdisk_destroy(&t);
 
-    print("ramdisk: parser selftest PASS\n");
+    debug_print("ramdisk: parser selftest PASS\n");
     return VFS_OK;
 }
 
@@ -1035,7 +1035,7 @@ static int rd_selftest_vfs(void) {
     RD_TEST(vfs_stat("/__autismos_missing__", &st) == -ENOENT,
             "VFS stat missing ENOENT");
 
-    print("ramdisk: VFS stat/open/read/readdir PASS\n");
+    debug_print("ramdisk: VFS stat/open/read/readdir PASS\n");
     return VFS_OK;
 }
 

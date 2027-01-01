@@ -34,15 +34,16 @@ PAE, Long Mode (`EFER.LME`), and paging, then far-jumps to 64-bit code and calls
 5. Initialize the VFS, block-device registry, and USTAR ramdisk; run their
    in-kernel selftests. Probe ATA disks, attempt a read-only FAT mount, and run
    the boot VFS demo (non-fatal if root filesystem or disk is absent).
-6. Draw the graphics/UX boot screen and, when the native display is active, run
-   the display backend selftest.
+6. When the native display is active, run the display backend selftest on
+   serial before any visible shell so its diagnostic pattern is replaced.
 7. Initialize keyboard/syscall/user-mode scaffolding, TSS `rsp0`/IST1, shared
    memory, raw input helpers, and the central input manager (with selftest),
    then the theme, app registry (File Manager and System/Debug Viewer
    selftests), and window-manager selftest.
-8. Initialize the PS/2 mouse, task/process scaffolding, xHCI USB, and the
-   desktop shell, then run the compositor damage, widget, and pointer/cursor
-   selftests.
+8. Initialize the PS/2 mouse, task/process scaffolding, and xHCI USB, then draw
+   the clean boot status splash (CPU/mode, memory, display, storage/VFS, USB/input,
+   starting desktop) with a legacy VGA fallback. Initialize the desktop shell
+   and run the compositor damage, widget, and pointer/cursor selftests.
 9. Enable interrupts (`sti`), play the startup beep, and enter the main loop:
    `usb_poll()`, `usb_draw_status()`, `input_pump()`, `desktop_draw()`, `hlt`,
    then `gui_pump()` to composite/present when a paced frame deadline and
@@ -294,11 +295,19 @@ panics the kernel.
   maximize/restore, close, client-rect clipping, and change notifications. It
   logs `[wm] create`, `move`, `resize`, `maximize`, `restore`, `close`,
   `drag-start`, and `drag-end` markers used by the QMP harness.
-- `kernel/ux/desktop.c` provides the native boot splash transition, desktop
-  wallpaper/grid, taskbar with start widget and app launcher, themed window
-  chrome, software-cursor scene attachment, and the main-loop draw/input pump.
-  The legacy VGA path remains only as a fallback when no linear framebuffer is
-  available.
+- `drivers/video/boot_animation.c` renders the native boot splash with six clean
+  status lines (CPU/mode, memory, display, storage/VFS, USB/input, starting
+  desktop) and progressive progress bar; the legacy 320x200 path draws the same
+  lines clipped. Boot diagnostics and selftests stay on COM1 via `debug_print()`.
+- `kernel/ux/desktop.c` provides the desktop wallpaper/grid, taskbar with start
+  widget and app launcher, themed window chrome, software-cursor scene
+  attachment, and the main-loop draw/input pump. Opening/closing the Start menu
+  invalidates only the Start button and menu bounds, using a clipped taskbar
+  redraw rather than repainting the full taskbar/screen. The legacy VGA path
+  remains only as a fallback when no linear framebuffer is available.
+- `gfx_display_present_rect()` batches aligned XRGB8888 destination pixels into
+  masked 64-bit VRAM stores with scalar head/tail pixels for other alignments
+  or non-XRGB formats.
 
 ### Applications
 
@@ -351,7 +360,12 @@ full scheduler context switch remain future work.
 ## 10. Logging and Selftests
 
 - `debug_print()`/`debug_print_hex64()` write serial diagnostics to COM1.
-- `print()` writes to the graphical text output and COM1.
+  Boot selftests, VFS/FAT/storage demo detail, and xHCI status use this path so
+  they do not appear on the visible boot screen or desktop.
+- `print()` writes to the graphical text output and COM1 and is reserved for
+  panic/exception paths and legacy console output.
+- The visible boot splash shows only the clean status summary; the desktop
+  contains no xHCI status overlay (diagnostics are serial-only).
 - Boot selftests run for VFS, block layer, ramdisk (when a root ramdisk is
   present), input manager, File Manager, System/Debug Viewer, window manager,
   and (when the native display is active) the GUI surface/scene backend,

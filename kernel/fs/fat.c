@@ -1093,20 +1093,20 @@ int fat_mount(const char *mountpoint, blkdev_t *dev) {
     }
 
     char num[24];
-    print("FAT");
+    debug_print("FAT");
     if (g_fat.fat_bits == 12u)
-        print("12");
+        debug_print("12");
     else if (g_fat.fat_bits == 16u)
-        print("16");
+        debug_print("16");
     else
-        print("32");
-    print(" mount ok (clusters=");
+        debug_print("32");
+    debug_print(" mount ok (clusters=");
     fat_put_u64(num, g_fat.cluster_count);
-    print(num);
-    print(", cluster_size=");
+    debug_print(num);
+    debug_print(", cluster_size=");
     fat_put_u64(num, g_fat.cluster_size);
-    print(num);
-    print(")\n");
+    debug_print(num);
+    debug_print(")\n");
     return VFS_OK;
 }
 
@@ -1149,48 +1149,48 @@ int fat_boot_init(void) {
             break;
     }
     if (!dev) {
-        print("FAT: no block device\n");
+        debug_print("FAT: no block device\n");
         return -ENOENT;
     }
 
     int rc = fat_mount("/mnt/fat", dev);
     if (rc != VFS_OK) {
-        print("FAT: mount failed (rc=");
+        debug_print("FAT: mount failed (rc=");
         if (rc == -EIO)
-            print("-EIO");
+            debug_print("-EIO");
         else if (rc == -EINVAL)
-            print("-EINVAL");
+            debug_print("-EINVAL");
         else if (rc == -ENOMEM)
-            print("-ENOMEM");
+            debug_print("-ENOMEM");
         else if (rc == -ENOSPC)
-            print("-ENOSPC");
+            debug_print("-ENOSPC");
         else
-            print("error");
-        print(")\n");
+            debug_print("error");
+        debug_print(")\n");
         return rc;
     }
 
     vfs_dirent_t de;
     uint32_t idx = 0;
     uint32_t count = 0;
-    print("FAT: readdir /:");
+    debug_print("FAT: readdir /:");
     for (;;) {
         rc = vfs_readdir("/mnt/fat", &de, &idx);
         if (rc == -ENOENT)
             break;
         if (rc != VFS_OK) {
-            print(" <err>");
+            debug_print(" <err>");
             break;
         }
         if (count < 64u) {
-            print(" ");
-            print(de.name);
+            debug_print(" ");
+            debug_print(de.name);
             if (de.type == VFS_TYPE_DIR)
-                print("/");
+                debug_print("/");
         }
         count++;
     }
-    print("\n");
+    debug_print("\n");
 
     char num[24];
     vfs_stat_t st;
@@ -1199,32 +1199,32 @@ int fat_boot_init(void) {
         int64_t n = fat_boot_read_all("/mnt/fat/etc/hello.txt",
                                       g_fat_boot_hello,
                                       sizeof(g_fat_boot_hello));
-        print("FAT: /etc/hello.txt size=");
+        debug_print("FAT: /etc/hello.txt size=");
         fat_put_u64(num, st.size);
-        print(num);
+        debug_print(num);
         if (n == 24 && st.size == 24 &&
             memcmp(g_fat_boot_hello, g_fat_expected_hello, 24) == 0) {
-            print(" read=PASS\n");
+            debug_print(" read=PASS\n");
         } else {
-            print(" read=FAIL\n");
+            debug_print(" read=FAIL\n");
         }
     } else {
-        print("FAT: /etc/hello.txt stat failed\n");
+        debug_print("FAT: /etc/hello.txt stat failed\n");
     }
 
     rc = vfs_stat("/mnt/fat/big.bin", &st);
     if (rc == VFS_OK) {
         int64_t n = fat_boot_read_all("/mnt/fat/big.bin", g_fat_boot_big,
                                       sizeof(g_fat_boot_big));
-        print("FAT: /big.bin size=");
+        debug_print("FAT: /big.bin size=");
         fat_put_u64(num, st.size);
-        print(num);
+        debug_print(num);
         if (n < 0) {
-            print(" read=");
+            debug_print(" read=");
             if (n == -EIO)
-                print("-EIO (chain error)\n");
+                debug_print("-EIO (chain error)\n");
             else
-                print("FAIL\n");
+                debug_print("FAIL\n");
         } else if (n == 5000 && st.size == 5000) {
             int ok = 1;
             for (uint32_t i = 0; i < 5000u; i++) {
@@ -1233,24 +1233,24 @@ int fat_boot_init(void) {
                     break;
                 }
             }
-            print(ok ? " pattern=PASS\n" : " pattern=FAIL\n");
+            debug_print(ok ? " pattern=PASS\n" : " pattern=FAIL\n");
         } else {
-            print(" read=FAIL\n");
+            debug_print(" read=FAIL\n");
         }
     } else {
-        print("FAT: /big.bin stat failed\n");
+        debug_print("FAT: /big.bin stat failed\n");
     }
 
     rc = vfs_stat("/mnt/fat/__autismos_missing__", &st);
-    print(rc == -ENOENT ? "FAT: missing -> -ENOENT PASS\n"
+    debug_print(rc == -ENOENT ? "FAT: missing -> -ENOENT PASS\n"
                         : "FAT: missing -> FAIL\n");
 
     rc = vfs_open("/mnt/fat/etc", VFS_O_RDONLY);
-    print(rc == -EISDIR ? "FAT: open dir -> -EISDIR PASS\n"
+    debug_print(rc == -EISDIR ? "FAT: open dir -> -EISDIR PASS\n"
                         : "FAT: open dir -> FAIL\n");
 
     rc = vfs_open("/mnt/fat/etc/hello.txt", VFS_O_WRONLY);
-    print(rc == -EROFS ? "FAT: write open -> -EROFS PASS\n"
+    debug_print(rc == -EROFS ? "FAT: write open -> -EROFS PASS\n"
                        : "FAT: write open -> FAIL\n");
 
     return VFS_OK;

@@ -31,7 +31,6 @@
 #include "mouse.h"
 #include "video.h"
 #include "graphics.h"
-#include "desktop.h"
 
 #ifndef PAGE_SIZE
 #define PAGE_SIZE 4096
@@ -154,6 +153,31 @@ typedef struct xfer_ring {
     uint8   pcs;            /* producer cycle state */
 } xfer_ring_t;
 
+#define HID_MAX_MOUSE_REPORTS 4
+
+typedef struct hid_mouse_layout {
+    uint8   used;
+    uint8   report_id;
+    uint8   uses_report_id;
+    uint8   has_x;
+    uint8   has_y;
+    uint8   has_wheel;
+    uint8   has_buttons;
+    uint8   x_size;
+    uint8   y_size;
+    uint8   wheel_size;
+    uint8   btn_size;
+    uint8   btn_count;
+    uint8   x_signed;
+    uint8   y_signed;
+    uint8   wheel_signed;
+    uint32  bit_pos;        /* running payload bit offset for this report ID */
+    uint32  x_bit;
+    uint32  y_bit;
+    uint32  wheel_bit;
+    uint32  btn_bit;
+} hid_mouse_layout_t;
+
 typedef struct usb_dev {
     uint8   slot;
     uint8   port;
@@ -177,7 +201,12 @@ typedef struct usb_dev {
     uint16  reset_polls;
     uint16  reset_wpr_polls;
     uint16  desc_len;
+    uint16  hid_desc_len;
+    uint8   boot_protocol;
+    uint8   report_layout_valid;
+    uint8   armed_len;
     uint8   kbd_prev[8];
+    hid_mouse_layout_t mouse_layouts[HID_MAX_MOUSE_REPORTS];
     xfer_ring_t ep0_ring __attribute__((aligned(64)));    /* TR Deq Ptr needs 16B */
     xfer_ring_t epin_ring __attribute__((aligned(64)));
 } usb_dev_t;
@@ -198,6 +227,7 @@ typedef struct usb_dev {
 #define DEV_WAIT_EVAL      14
 #define DEV_WAIT_CFG_HDR   15
 #define DEV_WAIT_DEVDESC   16
+#define DEV_WAIT_REPORTDESC 17
 
 #define CMD_NONE           0
 #define CMD_ENABLE_SLOT    1
@@ -545,6 +575,11 @@ static usb_dev_t* alloc_dev(xhci_ctrl_t* c, uint32 port) {
         d->reset_polls = 0;
         d->reset_wpr_polls = 0;
         d->desc_len = 0;
+        d->hid_desc_len = 0;
+        d->boot_protocol = 0;
+        d->report_layout_valid = 0;
+        d->armed_len = 0;
+        memzero(d->mouse_layouts, sizeof(d->mouse_layouts));
         for (uint32 k = 0; k < 8; k++) d->kbd_prev[k] = 0;
         ring_reset(&d->ep0_ring);
         ring_reset(&d->epin_ring);
@@ -576,6 +611,11 @@ static void clear_dev(usb_dev_t* d) {
     d->reset_polls = 0;
     d->reset_wpr_polls = 0;
     d->desc_len = 0;
+    d->hid_desc_len = 0;
+    d->boot_protocol = 0;
+    d->report_layout_valid = 0;
+    d->armed_len = 0;
+    memzero(d->mouse_layouts, sizeof(d->mouse_layouts));
     for (uint32 k = 0; k < 8; k++) d->kbd_prev[k] = 0;
     ring_reset(&d->ep0_ring);
     ring_reset(&d->epin_ring);
@@ -617,8 +657,12 @@ static void ep0_transfer(xhci_ctrl_t* c, usb_dev_t* d, uint32 bmRequestType,
 static void arm_interrupt_ep(xhci_ctrl_t* c, usb_dev_t* d) {
     /* post one read TRB; re-armed after each report event */
     uint32 len = d->ep_in_mps ? d->ep_in_mps : 8;
-    if (len > 16) len = 16;
-    ring_post_ptr(&d->epin_ring, phys64(c->report_buf[d->slot - 1]), len,
+    if (len > 64) len = 64;
+    if (len < 4) len = 4;
+    uint8* buf = c->report_buf[d->slot - 1];
+    memzero(buf, 64);
+    d->armed_len = (uint8)len;
+    ring_post_ptr(&d->epin_ring, phys64(buf), len,
                   (TRB_IOC | (TRB_TYPE_NORMAL << TRB_TYPE_SHIFT)));
     d->epin_outstanding = 1;
     kick_later(c, d->slot, d->ep_in_epid);
@@ -671,6 +715,314 @@ static void xhci_key_scancode(int scancode) {
     keyboard_process_scancode_source(scancode, INPUT_SOURCE_XHCI);
 }
 
+/* --------------------------------------------------- HID report descriptors */
+static uint32 hid_read_le(const uint8* p, uint32 n) {
+    uint32 v = 0;
+    for (uint32 i = 0; i < n; i++) {
+        v |= ((uint32)p[i]) << (8u * i);
+    }
+    return v;
+}
+
+static sint32 hid_item_signed(uint32 v, uint32 n) {
+    if (n == 1) return (sint32)(sint8)(v & 0xFFu);
+    if (n == 2) return (sint32)(sint16)(v & 0xFFFFu);
+    return (sint32)v;
+}
+
+static hid_mouse_layout_t* hid_layout_get(usb_dev_t* d, uint8 report_id,
+                                          uint8 uses_report_id) {
+    for (uint32 i = 0; i < HID_MAX_MOUSE_REPORTS; i++) {
+        hid_mouse_layout_t* L = &d->mouse_layouts[i];
+        if (L->used && L->uses_report_id == uses_report_id &&
+            L->report_id == report_id) {
+            return L;
+        }
+    }
+    for (uint32 i = 0; i < HID_MAX_MOUSE_REPORTS; i++) {
+        hid_mouse_layout_t* L = &d->mouse_layouts[i];
+        if (!L->used) {
+            memzero(L, sizeof(*L));
+            L->used = 1;
+            L->report_id = report_id;
+            L->uses_report_id = uses_report_id;
+            return L;
+        }
+    }
+    return 0;
+}
+
+static int hid_parse_mouse_report(usb_dev_t* d, const uint8* desc, uint32 len) {
+    uint32 usage_page = 0;
+    sint32 logical_min = 0;
+    uint32 report_size = 0;
+    uint32 report_count = 0;
+    uint8 report_id = 0;
+    uint8 uses_report_id = 0;
+
+    uint32 usages[8];
+    uint8 usage_pages[8];
+    uint32 n_usages = 0;
+    uint32 usage_min = 0, usage_max = 0;
+    uint8 usage_min_page = 0;
+    uint8 has_usage_min = 0, has_usage_max = 0;
+
+    memzero(d->mouse_layouts, sizeof(d->mouse_layouts));
+    d->report_layout_valid = 0;
+
+    uint32 i = 0;
+    while (i < len) {
+        uint8 prefix = desc[i++];
+        if (prefix == 0xFE) {                 /* long item */
+            if (i + 2 > len) break;
+            uint8 dsize = desc[i];
+            i += 2;
+            if (i + dsize > len) break;
+            i += dsize;
+            continue;
+        }
+        uint32 bsize = prefix & 0x3u;
+        if (bsize == 3) bsize = 4;
+        uint32 btype = (prefix >> 2) & 0x3u;
+        uint32 btag = (prefix >> 4) & 0xFu;
+        if (i + bsize > len) break;
+        uint32 v = hid_read_le(desc + i, bsize);
+        i += bsize;
+
+        if (btype == 0) {                     /* global item */
+            if (btag == 0x0) {
+                usage_page = v & 0xFFFFu;
+            } else if (btag == 0x1) {
+                logical_min = hid_item_signed(v, bsize);
+            } else if (btag == 0x7) {
+                report_size = v;
+            } else if (btag == 0x8) {
+                report_id = (uint8)(v & 0xFFu);
+                uses_report_id = 1;
+            } else if (btag == 0x9) {
+                report_count = v;
+            }
+        } else if (btype == 1) {              /* local item */
+            if (btag == 0x0) {
+                uint8 page = (uint8)(usage_page & 0xFFu);
+                uint32 usage = v & 0xFFFFu;
+                if (bsize == 4) {
+                    page = (uint8)((v >> 16) & 0xFFu);
+                }
+                if (n_usages < 8) {
+                    usages[n_usages] = usage;
+                    usage_pages[n_usages] = page;
+                    n_usages++;
+                }
+            } else if (btag == 0x1) {
+                usage_min = v & 0xFFFFu;
+                usage_min_page = (bsize == 4)
+                    ? (uint8)((v >> 16) & 0xFFu)
+                    : (uint8)(usage_page & 0xFFu);
+                has_usage_min = 1;
+            } else if (btag == 0x2) {
+                usage_max = v & 0xFFFFu;
+                has_usage_max = 1;
+            }
+        } else if (btype == 2) {              /* main item */
+            if (btag == 0x8 && report_size > 0 && report_size <= 32 &&
+                report_count > 0 && report_count <= 256) {
+                hid_mouse_layout_t* L =
+                    hid_layout_get(d, report_id, uses_report_id);
+                if (L) {
+                    for (uint32 j = 0; j < report_count; j++) {
+                        uint8 page = 0;
+                        uint32 usage = 0;
+                        if (n_usages > 0) {
+                            uint32 idx = j < n_usages ? j : (n_usages - 1u);
+                            page = usage_pages[idx];
+                            usage = usages[idx];
+                        } else if (has_usage_min) {
+                            usage = usage_min + j;
+                            if (has_usage_max && usage > usage_max) {
+                                usage = usage_max;
+                            }
+                            page = usage_min_page;
+                        }
+                        uint32 bit = L->bit_pos + j * report_size;
+                        if (page == 0x09u && usage >= 1u) {
+                            if (!L->has_buttons) {
+                                L->has_buttons = 1;
+                                L->btn_bit = bit;
+                                L->btn_size = (uint8)report_size;
+                                L->btn_count = (uint8)(report_count > 16u
+                                                       ? 16u : report_count);
+                            }
+                        } else if (page == 0x01u) {
+                            if (usage == 0x30u && !L->has_x) {
+                                L->has_x = 1;
+                                L->x_bit = bit;
+                                L->x_size = (uint8)report_size;
+                                L->x_signed = logical_min < 0 ? 1u : 0u;
+                            } else if (usage == 0x31u && !L->has_y) {
+                                L->has_y = 1;
+                                L->y_bit = bit;
+                                L->y_size = (uint8)report_size;
+                                L->y_signed = logical_min < 0 ? 1u : 0u;
+                            } else if (usage == 0x38u && !L->has_wheel) {
+                                L->has_wheel = 1;
+                                L->wheel_bit = bit;
+                                L->wheel_size = (uint8)report_size;
+                                L->wheel_signed = logical_min < 0 ? 1u : 0u;
+                            }
+                        }
+                    }
+                    uint32 advance = report_size * report_count;
+                    if (advance > 0x100000u) advance = 0x100000u;
+                    L->bit_pos += advance;
+                }
+            }
+            /* Locals are cleared after every main item. */
+            n_usages = 0;
+            has_usage_min = 0;
+            has_usage_max = 0;
+        }
+    }
+
+    for (uint32 k = 0; k < HID_MAX_MOUSE_REPORTS; k++) {
+        hid_mouse_layout_t* L = &d->mouse_layouts[k];
+        if (L->used && L->has_x && L->has_y) {
+            d->report_layout_valid = 1;
+            return 1;
+        }
+    }
+    memzero(d->mouse_layouts, sizeof(d->mouse_layouts));
+    return 0;
+}
+
+static uint32 hid_extract_bits(const uint8* data, uint32 len,
+                               uint32 bit, uint32 size) {
+    uint32 v = 0;
+    for (uint32 i = 0; i < size && i < 32u; i++) {
+        uint32 b = bit + i;
+        uint32 byte = b >> 3;
+        if (byte >= len) break;
+        if ((data[byte] >> (b & 7u)) & 1u) {
+            v |= (1u << i);
+        }
+    }
+    return v;
+}
+
+static sint32 hid_extract_field(const uint8* data, uint32 len, uint32 bit,
+                                uint32 size, uint8 is_signed) {
+    uint32 v = hid_extract_bits(data, len, bit, size);
+    if (is_signed && size > 0 && size < 32 &&
+        (v & (1u << (size - 1u)))) {
+        v |= ~((1u << size) - 1u);
+    }
+    return (sint32)v;
+}
+
+static int hid_field_fits(uint32 bit, uint32 size, uint32 payload_len) {
+    if (size == 0 || size > 32 || payload_len == 0) return 0;
+    uint32 last = bit + size - 1u;
+    if (last < bit) return 0;
+    return (last >> 3) < payload_len;
+}
+
+static hid_mouse_layout_t* hid_pick_mouse_layout(usb_dev_t* d,
+                                                  const uint8* data,
+                                                  uint32 len,
+                                                  uint32* payload_off) {
+    for (uint32 i = 0; i < HID_MAX_MOUSE_REPORTS; i++) {
+        hid_mouse_layout_t* L = &d->mouse_layouts[i];
+        if (L->used && L->uses_report_id && len >= 1 &&
+            data[0] == L->report_id) {
+            *payload_off = 1;
+            return L;
+        }
+    }
+    for (uint32 i = 0; i < HID_MAX_MOUSE_REPORTS; i++) {
+        hid_mouse_layout_t* L = &d->mouse_layouts[i];
+        if (L->used && !L->uses_report_id) {
+            *payload_off = 0;
+            return L;
+        }
+    }
+    return 0;
+}
+
+static void hid_log_append(char* out, uint32 cap, uint32* pos, const char* s) {
+    while (*s && *pos + 1u < cap) {
+        out[(*pos)++] = *s++;
+    }
+}
+
+static void hid_log_hex2(char* out, uint32 cap, uint32* pos, uint8 v) {
+    static const char hex[] = "0123456789abcdef";
+    if (*pos + 1u < cap) out[(*pos)++] = hex[(v >> 4) & 0xFu];
+    if (*pos + 1u < cap) out[(*pos)++] = hex[v & 0xFu];
+}
+
+static void hid_log_dec(char* out, uint32 cap, uint32* pos, sint32 v) {
+    char tmp[12];
+    uint32 n = 0;
+    uint32 u;
+    if (v < 0) {
+        if (*pos + 1u < cap) out[(*pos)++] = '-';
+        u = (uint32)(-v);
+    } else {
+        u = (uint32)v;
+    }
+    if (u == 0) {
+        if (*pos + 1u < cap) out[(*pos)++] = '0';
+        return;
+    }
+    while (u && n < sizeof(tmp)) {
+        tmp[n++] = (char)('0' + (u % 10u));
+        u /= 10u;
+    }
+    while (n) {
+        if (*pos + 1u < cap) out[(*pos)++] = tmp[--n];
+    }
+}
+
+static void hid_log_mouse_move(const uint8* data, uint32 len,
+                               sint32 dx, sint32 dy) {
+    if (dx == 0 && dy == 0) return;
+    char out[256];
+    uint32 pos = 0;
+    uint32 cap = sizeof(out);
+    hid_log_append(out, cap, &pos, "[xHCI] mouse raw=");
+    uint32 n = len > 64u ? 64u : len;
+    for (uint32 i = 0; i < n; i++) {
+        hid_log_hex2(out, cap, &pos, data[i]);
+    }
+    hid_log_append(out, cap, &pos, " dx=");
+    hid_log_dec(out, cap, &pos, dx);
+    hid_log_append(out, cap, &pos, " dy=");
+    hid_log_dec(out, cap, &pos, dy);
+    hid_log_append(out, cap, &pos, "\n");
+    out[pos] = '\0';
+    debug_print(out);
+}
+
+static void hid_emit_mouse(sint32 dx, sint32 dy_screen_down,
+                           uint32 buttons, sint32 wheel) {
+    if (dx > 127) dx = 127;
+    if (dx < -127) dx = -127;
+    if (dy_screen_down > 127) dy_screen_down = 127;
+    if (dy_screen_down < -127) dy_screen_down = -127;
+    if (wheel > 127) wheel = 127;
+    if (wheel < -127) wheel = -127;
+
+    /* PS/2-style pipeline: sign bits in b0, delta bytes signed, Y positive-up
+     * (the input manager negates it back to screen-down). */
+    sint32 ps_dy = -dy_screen_down;
+    uint8 b0 = (uint8)(buttons & 0x07u) | 0x08u;
+    uint8 dx8 = (uint8)(sint8)dx;
+    uint8 dy8 = (uint8)(sint8)ps_dy;
+    if (dx8 & 0x80u) b0 |= 0x10u;
+    if (dy8 & 0x80u) b0 |= 0x20u;
+    mouse_process_report_with_wheel(b0, dx8, dy8, wheel, INPUT_SOURCE_XHCI);
+}
+
 static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
     if (!d || d->state != DEV_READY) return;
 
@@ -716,19 +1068,49 @@ static void hid_report(usb_dev_t* d, uint8* data, uint32 len) {
             }
         }
         for (uint32 i = 0; i < 8; i++) d->kbd_prev[i] = data[i];
-    } else if (d->is_mouse && len >= 3) {
-        /* USB HID deltas are signed and Y is positive-down. Convert to the
-         * shared PS/2 report format: sign bits live in b0, Y is positive-up. */
-        sint32 usb_dy_up = -(sint32)(sint8)data[2];
-        if (usb_dy_up > 127) usb_dy_up = 127;
-        uint8 b0 = (uint8)(data[0] & 0x07) | 0x08;
-        uint8 dx8 = data[1];
-        uint8 dy8 = (uint8)usb_dy_up;
-        if (dx8 & 0x80) b0 |= 0x10;
-        if (dy8 & 0x80) b0 |= 0x20;
-        sint32 wheel = (len >= 4) ? (sint32)(sint8)data[3] : 0;
-        mouse_process_report_with_wheel(b0, dx8, dy8, wheel,
-                                        INPUT_SOURCE_XHCI);
+    } else if (d->is_mouse) {
+        sint32 dx = 0;
+        sint32 dy = 0;          /* USB HID: positive-down */
+        sint32 wheel = 0;
+        uint32 buttons = 0;
+
+        if (d->boot_protocol || !d->report_layout_valid) {
+            if (len < 3) return;
+            buttons = data[0] & 0x07u;
+            dx = (sint32)(sint8)data[1];
+            dy = (sint32)(sint8)data[2];
+            wheel = (len >= 4) ? (sint32)(sint8)data[3] : 0;
+        } else {
+            uint32 payload_off = 0;
+            hid_mouse_layout_t* L =
+                hid_pick_mouse_layout(d, data, len, &payload_off);
+            if (!L) return;
+            const uint8* payload = data + payload_off;
+            uint32 plen = len - payload_off;
+            if (!hid_field_fits(L->x_bit, L->x_size, plen) ||
+                !hid_field_fits(L->y_bit, L->y_size, plen)) {
+                return;
+            }
+            dx = hid_extract_field(payload, plen, L->x_bit, L->x_size,
+                                   L->x_signed);
+            dy = hid_extract_field(payload, plen, L->y_bit, L->y_size,
+                                   L->y_signed);
+            if (L->has_wheel &&
+                hid_field_fits(L->wheel_bit, L->wheel_size, plen)) {
+                wheel = hid_extract_field(payload, plen, L->wheel_bit,
+                                          L->wheel_size, L->wheel_signed);
+            }
+            if (L->has_buttons && L->btn_size == 1u) {
+                for (uint32 k = 0; k < L->btn_count && k < 3u; k++) {
+                    if (hid_extract_bits(payload, plen, L->btn_bit + k, 1u)) {
+                        buttons |= (1u << k);
+                    }
+                }
+            }
+        }
+
+        hid_log_mouse_move(data, len, dx, dy);
+        hid_emit_mouse(dx, dy, buttons, wheel);
     }
 }
 
@@ -979,7 +1361,27 @@ static void handle_ep0_done(xhci_ctrl_t* c, usb_dev_t* d, uint32 cc) {
         xhci_debug_hex(d->state);
         xhci_debug("\n");
         if (d->state == DEV_WAIT_SETPROTO) {
-            /* Boot-protocol request can fail on odd devices; try config EP */
+            /* Boot-protocol request can fail on odd devices; fall back to
+             * fetching and parsing the HID report descriptor instead. */
+            d->boot_protocol = 0;
+            xhci_debug("USB: SET_PROTOCOL failed cc=");
+            xhci_debug_hex(cc);
+            xhci_debug("\n");
+            if (d->is_mouse && d->hid_desc_len > 0) {
+                uint32 rlen = d->hid_desc_len;
+                if (rlen > 512) rlen = 512;
+                memzero(c->desc_buf[d->slot - 1], 512);
+                d->state = DEV_WAIT_REPORTDESC;
+                ep0_transfer(c, d, 0x81, 0x06, 0x2200, d->iface, rlen,
+                             c->desc_buf[d->slot - 1]);
+            } else {
+                d->state = DEV_WAIT_CONFIG_REQ;
+            }
+        } else if (d->state == DEV_WAIT_REPORTDESC) {
+            xhci_debug("USB: report descriptor fetch failed cc=");
+            xhci_debug_hex(cc);
+            xhci_debug("; using fallback layout\n");
+            d->report_layout_valid = 0;
             d->state = DEV_WAIT_CONFIG_REQ;
         } else {
             d->state = DEV_FAILED;
@@ -1037,6 +1439,11 @@ static void handle_ep0_done(xhci_ctrl_t* c, usb_dev_t* d, uint32 cc) {
             d->proto = 0;
             d->iface = 0;
             d->ep_in_epid = 0;
+            d->hid_desc_len = 0;
+            d->boot_protocol = 0;
+            d->report_layout_valid = 0;
+            d->armed_len = 0;
+            memzero(d->mouse_layouts, sizeof(d->mouse_layouts));
             while (i + 2 <= limit && desc[i] != 0) {
                 uint8 len = desc[i];
                 uint8 dtype = desc[i + 1];
@@ -1051,6 +1458,11 @@ static void handle_ep0_done(xhci_ctrl_t* c, usb_dev_t* d, uint32 cc) {
                         d->is_mouse = (pr == 2);
                     }
                 }
+                if (dtype == 0x21 && len >= 9) {          /* HID descriptor */
+                    uint16 wl = (uint16)((uint32)desc[i + 7] |
+                                         ((uint32)desc[i + 8] << 8));
+                    if (wl) d->hid_desc_len = wl;
+                }
                 if (dtype == 0x05 && len >= 7) {          /* endpoint */
                     uint8 ep_addr = desc[i + 2];
                     uint8 ep_attr = desc[i + 3];
@@ -1060,7 +1472,7 @@ static void handle_ep0_done(xhci_ctrl_t* c, usb_dev_t* d, uint32 cc) {
                     uint8 ep_int = desc[i + 6];
                     if ((ep_addr & 0x80) && ((ep_attr & 0x03) == 0x03) && d->proto) {
                         d->ep_in_epid = (uint8)(((ep_addr & 0x0F) * 2) + 1);
-                        if (ep_mps > 16) ep_mps = 16;
+                        if (ep_mps > 64) ep_mps = 64;
                         if (ep_mps < 4) ep_mps = 4;
                         d->ep_in_mps = (uint8)ep_mps;
                         d->ep_in_interval = ep_int ? ep_int : 10;
@@ -1085,8 +1497,22 @@ static void handle_ep0_done(xhci_ctrl_t* c, usb_dev_t* d, uint32 cc) {
             ep0_transfer(c, d, 0x21, 0x0B, 0x0000, d->iface, 0, 0);  /* SET_PROTOCOL(boot) */
             break;
         case DEV_WAIT_SETPROTO:
+            d->boot_protocol = 1;
+            xhci_debug("USB: HID boot protocol selected\n");
             d->state = DEV_WAIT_CONFIG_REQ;
             break;
+        case DEV_WAIT_REPORTDESC: {
+            uint32 rlen = d->hid_desc_len;
+            if (rlen > 512) rlen = 512;
+            if (hid_parse_mouse_report(d, desc, rlen)) {
+                xhci_debug("USB: mouse report descriptor parsed\n");
+            } else {
+                xhci_debug("USB: mouse report descriptor parse failed; "
+                           "using fallback layout\n");
+            }
+            d->state = DEV_WAIT_CONFIG_REQ;
+            break;
+        }
         default:
             break;
     }
@@ -1124,7 +1550,14 @@ static void evt_process(xhci_ctrl_t* c) {
                 } else if (d->ep_in_epid && ep == d->ep_in_epid &&
                            d->state == DEV_READY) {
                     if (cc == 1 || cc == 13) {
-                        hid_report(d, c->report_buf[d->slot - 1], 8);
+                        uint32 rlen = d->armed_len ? d->armed_len : 8u;
+                        uint32 residual = e->status & 0xFFFFFFu;
+                        uint32 xfer_len = residual <= rlen
+                            ? rlen - residual : rlen;
+                        if (xfer_len > 0) {
+                            hid_report(d, c->report_buf[d->slot - 1],
+                                       xfer_len);
+                        }
                     }
                     d->epin_outstanding = 0;
                     if (d->state == DEV_READY) arm_interrupt_ep(c, d);
@@ -1286,7 +1719,8 @@ static void ctrl_poll(xhci_ctrl_t* c) {
                             d->state == DEV_WAIT_CFG_HDR ||
                             d->state == DEV_WAIT_DESC_FULL ||
                             d->state == DEV_WAIT_SETCONF ||
-                            d->state == DEV_WAIT_SETPROTO)) {
+                            d->state == DEV_WAIT_SETPROTO ||
+                            d->state == DEV_WAIT_REPORTDESC)) {
                 wr32(c->db, d->slot * 4, 1);
             }
         }
@@ -1500,6 +1934,11 @@ static void setup_controller(xhci_ctrl_t* c) {
         d->reset_polls = 0;
         d->reset_wpr_polls = 0;
         d->desc_len = 0;
+        d->hid_desc_len = 0;
+        d->boot_protocol = 0;
+        d->report_layout_valid = 0;
+        d->armed_len = 0;
+        memzero(d->mouse_layouts, sizeof(d->mouse_layouts));
         for (uint32 k = 0; k < 8; k++) d->kbd_prev[k] = 0;
         ring_reset(&d->ep0_ring);
         ring_reset(&d->epin_ring);
@@ -1809,8 +2248,8 @@ static void status_text_copy(char* dst, const char* src, uint32 cap) {
     dst[i] = '\0';
 }
 
-/* Status text is rebuilt here, mirrored to serial on change, and rendered by
- * the desktop as a retained overlay in the main loop. */
+/* Status text is rebuilt here and mirrored to serial on change. Diagnostics
+ * stay serial-only; nothing is drawn on the desktop. */
 static char g_usb_status_text[4096];
 static char g_usb_status_prev[4096];
 static uint32 g_usb_status_version;
@@ -1825,7 +2264,6 @@ void usb_draw_status(void) {
         if (g_usb_status_version == 0) {
             g_usb_status_version = 1;
         }
-        desktop_set_dirty();
     }
 }
 

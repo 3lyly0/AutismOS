@@ -301,13 +301,8 @@ void kmain(uint64_t magic, void* boot_info) {
     fat_boot_init();
     (void)vfs_boot_demo(); /* boot VFS demo; failure never panics boot */
 
-    /* Draw the boot screen only after the framebuffer (which may live above
-     * 4 GiB on real UEFI firmware) has been identity-mapped uncached. */
-    ux_init();
-    ux_show_boot_screen();
-
-    /* Native backend selftest stays visible outside the legacy 320x200
-     * desktop region for deterministic QMP screenshot verification. */
+    /* Native backend selftest runs before the visible boot splash so the
+     * diagnostic pattern is replaced by clean boot status lines. */
     if (gfx_display_available() && gfx_display_selftest() != 0) {
         kernel_panic("GFX display backend selftest failed");
     }
@@ -356,6 +351,12 @@ void kmain(uint64_t magic, void* boot_info) {
     task_init();
     process_init();
     usb_xhci_init();
+
+    /* Draw the boot status screen only after the framebuffer (which may live
+     * above 4 GiB on real UEFI firmware) has been identity-mapped uncached and
+     * the storage/input stacks are initialized. */
+    ux_init();
+    ux_show_boot_screen();
 
     // Initialize desktop
     desktop_init();

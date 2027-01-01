@@ -25,7 +25,10 @@ of retained 32bpp surfaces:
   (Frame, Memory, Input, Windows, VFS, Display tabs, refresh, theme cycle);
 - a budgeted page-contiguous GUI allocator with graceful refusal: if the 4 MiB
   shadow backbuffer cannot fit (for example `-m 16`), boot logs a clear
-  `GUI disabled` line and continues without panic.
+  `GUI disabled` line and continues without panic;
+- a clean six-line boot status splash and serial-only selftest/storage/xHCI
+  diagnostics, with xHCI HID boot-protocol selection and report-descriptor
+  fallback parsing for real-hardware mice.
 
 QEMU BIOS (`pc` and `q35`), OVMF UEFI, xHCI USB input, sparse 6 GiB (>4 GiB)
 memory, low-memory `-m 256`, budget refusal, FAT12/16/32 File Manager runs, and

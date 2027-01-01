@@ -300,19 +300,19 @@ int ata_probe(void) {
         g_ata_count++;
 
         char num[24];
-        print("ATA: ");
-        print(d->blk.name);
-        print(" model=\"");
-        print(d->model);
-        print("\" ");
-        print(use_lba48 ? "lba48" : "lba28");
-        print(" sectors=");
+        debug_print("ATA: ");
+        debug_print(d->blk.name);
+        debug_print(" model=\"");
+        debug_print(d->model);
+        debug_print("\" ");
+        debug_print(use_lba48 ? "lba48" : "lba28");
+        debug_print(" sectors=");
         ata_put_u64(num, sectors);
-        print(num);
-        print("\n");
+        debug_print(num);
+        debug_print("\n");
     }
 
     if (g_ata_count == 0)
-        print("ATA: no ATA device\n");
+        debug_print("ATA: no ATA device\n");
     return g_ata_count;
 }

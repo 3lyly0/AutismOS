@@ -74,21 +74,27 @@ Boot Protocol keyboards and mice. It is 64-bit clean end to end:
   physical addresses written as low/high dwords; register writes use
   `wr64_reg()`.
 - **Enumeration:** the per-port state machine resets ports, enables slots,
-  addresses devices, fetches/configures descriptors, sets the HID boot protocol,
-  and polls interrupt-IN endpoints for keyboard/mouse reports. Keyboard reports
-  are translated to set-1 PS/2 scancodes; mouse boot reports are converted into
-  the shared PS/2 report format and injected into the existing input pipeline.
+  addresses devices, fetches/configures descriptors, and prefers the HID Boot
+  Protocol via `SET_PROTOCOL(0)`. If that request fails on a mouse, the driver
+  fetches the HID report descriptor (`GET_DESCRIPTOR` class `0x22`) and parses
+  its X/Y/buttons/wheel bit layout as a report-protocol fallback. Interrupt-IN
+  transfers use the event's actual/residual length instead of a fixed 8 bytes.
+- **Reports:** keyboard reports are translated to set-1 PS/2 scancodes; mouse
+  reports are converted into the shared PS/2 report format and injected into
+  the existing input pipeline. Mouse movement logs raw report bytes and parsed
+  deltas on serial (`[xHCI] mouse raw=<hex> dx=<n> dy=<n>`).
 - **Hot-plug:** periodic `usb_poll()` checks port status, handles disconnect
   (tearing down slots and input readiness), and re-enumerates reconnected
   devices. Once USB HID is active, PS/2 ports are disabled; replug restores USB
   input.
-- **Diagnostics:** the driver logs controller/port status to COM1 and draws a
-  small status line (`[xHCI] ctrls=... active=... rdy=... kbd=... mse=...`) on
-  the desktop.
+- **Diagnostics:** controller/port status (`[xHCI] ctrls=... active=... rdy=...
+  kbd=... mse=...`) and mouse report logs are COM1 serial-only; nothing is drawn
+  on the desktop or boot splash.
 
-**Limitations:** polling only (no xHCI interrupts), boot-protocol HID devices
-only, no hubs or non-HID classes. QEMU xHCI enumeration, hot-unplug/replug, and
-a 120 s QEMU soak pass; physical B450 USB hotplug sweeps remain manual/deferred.
+**Limitations:** polling only (no xHCI interrupts), HID keyboards/mice using
+boot protocol or the report-descriptor fallback layout, no hubs or non-HID
+classes. QEMU xHCI enumeration, hot-unplug/replug, and a 120 s QEMU soak pass;
+physical B450 USB hotplug sweeps remain manual/deferred.
 
 ## 4. Graphics, Framebuffer, and UI
 

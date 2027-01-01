@@ -39,9 +39,10 @@ flowchart TD
     K1 --> K2["PMM from MB2 memory map"]
     K2 --> K3["4-level page tables + CR3\nframebuffer mapped uncached"]
     K3 --> K4["GUI allocator/display backbuffer + GFX selftests\nscene root + timed compositor"]
-    K4 --> K5["VFS/block/ramdisk init + selftests\nATA probe, FAT mount, VFS demo"]
-    K5 --> K6["Boot screen, input manager, theme, apps\nWM/pointer/compositor selftests"]
-    K6 --> LOOP["Main loop: usb_poll, input_pump,\ndesktop_draw, hlt, gui_pump"]
+    K4 --> K5["VFS/block/ramdisk init + selftests\nATA probe, FAT mount, VFS demo, display selftest"]
+    K5 --> K6["Input manager, theme, apps, WM selftests\nxHCI init, clean boot status splash"]
+    K6 --> K7["Desktop shell + compositor/widget\npointer selftests"]
+    K7 --> LOOP["Main loop: usb_poll, input_pump,\ndesktop_draw, hlt, gui_pump"]
 ```
 
 The 32-bit trampoline installs temporary page tables for the first 4 GiB and
@@ -116,10 +117,11 @@ allocator) and `kernel/core/memory.c` (4-level paging and MMIO mapping).
   allocates a full native shadow backbuffer. The baseline 1280x800x32 mode uses
   a 5120-byte pitch and a 4,096,000-byte (1,000-page) backbuffer. Framebuffer
   MMIO is mapped uncached after paging; mapping is capped at 2560x1440. The
-  legacy 8-bit VGA Mode 13h path in `drivers/video/graphics.c` and
-  `boot_animation.c` is retained only as an isolated boot/fallback path; the old
-  320x200 GUI backbuffer/scaling path and duplicate UI/theme/widget helpers are
-  removed.
+  XRGB8888 present path batches 8-byte-aligned destination pixels into masked
+  64-bit stores with scalar head/tail edges. The legacy 8-bit VGA Mode 13h path
+  in `drivers/video/graphics.c` and `boot_animation.c` is retained only as an
+  isolated boot/fallback path; the old 320x200 GUI backbuffer/scaling path and
+  duplicate UI/theme/widget helpers are removed.
 - **GUI allocator:** `kernel/gui/gfx_alloc.c` manages page-contiguous PMM
   frames (large buffers never depend on `kmalloc`) with a budget of
   `clamp(total_RAM / 8, 2 MiB, 64 MiB)`. At boot it logs
@@ -166,6 +168,11 @@ allocator) and `kernel/core/memory.c` (4-level paging and MMIO mapping).
   code runs in IRQ context. Mouse coordinates are native pixels with corner
   clamping; multiple input sources share the same path without duplicate
   delivery.
+- **Boot UI and diagnostics:** the native boot splash shows six clean status
+  lines (CPU/mode, memory, display, storage/VFS, USB/input, starting desktop);
+  selftest output, VFS/FAT detail, and xHCI controller/mouse-report diagnostics
+  are serial-only via `debug_print()`. The desktop has no xHCI status overlay,
+  and Start-menu open/close only invalidates the Start button plus menu bounds.
 - **Main loop:** after `sti`, the kernel repeatedly calls `usb_poll()`,
   `usb_draw_status()`, `input_pump()`, and `desktop_draw()`, then executes
   `hlt` until the next interrupt and runs `gui_pump()` to render/present when

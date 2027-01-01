@@ -402,8 +402,12 @@ Interactive QEMU runs can also capture the live framebuffer via the monitor
 
 ### Serial output and selftests
 
-- `debug_print()` / `debug_print_hex64()` write COM1 only.
-- `print()` writes both the graphical text output and COM1.
+- `debug_print()` / `debug_print_hex64()` write COM1 only; boot selftests, VFS,
+  FAT, ramdisk, storage, and xHCI diagnostics use this serial-only path.
+- `print()` writes both the graphical text output and COM1 (panic/exception and
+  legacy console paths).
+- The visible boot splash shows only clean status lines (CPU/mode, memory,
+  display, storage/VFS, USB/input, starting desktop), not selftest detail.
 - Boot selftests print `VFS: selftest PASS`, `BLK: selftest PASS`,
   `ramdisk: parser selftest PASS` / `ramdisk: VFS stat/open/read/readdir PASS`
   (when a ramdisk module is present), `GFX: selftest PASS`, `GFX: scene selftest
