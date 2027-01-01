@@ -85,6 +85,7 @@ static volatile uint8 g_desktop_mode = 0;
 static volatile uint8 g_theme_cycle_pending = 0;
 static volatile uint8 g_theme_apply_pending = 0;
 static uint8 g_demo_pending = 0;
+static uint8 g_win_mask = 0;
 
 static struct {
     uint8 active;
@@ -98,6 +99,7 @@ static struct {
     uint8 vfs_dirty;
     uint8 pause_dirty;
     uint8 menu_visible;
+    uint32 menu_selected;
     uint32 pause_generation;
     uint32 taskbar_button_ids[MAX_WINDOWS];
     gfx_cursor_sprite_t cursor_sprite;
@@ -273,7 +275,39 @@ static void desktop_wm_changed(void* user_data) {
 
 static void desktop_toggle_launcher(void) {
     g_desktop.start_menu_open = !g_desktop.start_menu_open;
+    if (g_desktop.start_menu_open) {
+        g_native.menu_selected = 0;
+    }
+    g_native.menu_dirty = 1;
     desktop_mark_taskbar_start_dirty();
+}
+
+static void desktop_launch_app_index(uint32 idx) {
+    if (idx >= app_count()) return;
+    if (g_desktop.start_menu_open) {
+        g_desktop.start_menu_open = 0;
+        desktop_mark_taskbar_start_dirty();
+        desktop_mark_taskbar_dirty();
+    }
+    g_native.menu_dirty = 1;
+    wm_window_t* w = app_launch(idx);
+    if (w) {
+        desktop_mark_taskbar_dirty();
+        desktop_set_dirty();
+    }
+}
+
+static void desktop_launch_app_id(const char* id) {
+    if (!id) return;
+    uint32 apps = app_count();
+    if (apps > APP_MAX) apps = APP_MAX;
+    for (uint32 i = 0; i < apps; i++) {
+        const app_t* app = app_at(i);
+        if (app && app->id && strcmp(app->id, id) == 0) {
+            desktop_launch_app_index(i);
+            return;
+        }
+    }
 }
 // ============================================================================
 // Theme, Layout and Widget Trees
@@ -377,16 +411,7 @@ static void native_menu_app_activate(gfx_widget_t* widget, void* user_data) {
     (void)user_data;
     if (!widget || widget->id < ID_MENU_APP_BASE) return;
     uint32 idx = widget->id - ID_MENU_APP_BASE;
-    if (idx >= app_count()) return;
-    if (g_desktop.start_menu_open) {
-        g_desktop.start_menu_open = 0;
-        desktop_mark_taskbar_start_dirty();
-    }
-    wm_window_t* w = app_launch(idx);
-    if (w) {
-        desktop_mark_taskbar_dirty();
-        desktop_set_dirty();
-    }
+    desktop_launch_app_index(idx);
 }
 
 static void native_taskbar_window_activate(gfx_widget_t* widget, void* user_data) {
@@ -529,7 +554,8 @@ static void native_layout_menu_tree(void) {
                                                 cw, row_h));
             gfx_widget_set_visible(&btn->base, 1u);
             gfx_widget_set_state_flag(&btn->base,
-                                      GFX_WIDGET_STATE_SELECTED, 0u);
+                                      GFX_WIDGET_STATE_SELECTED,
+                                      i == g_native.menu_selected ? 1u : 0u);
             y += row_h;
         } else {
             gfx_button_set_text(btn, "");
@@ -899,6 +925,28 @@ static int desktop_key_is_special(keycode_t kc) {
     }
 }
 
+static int desktop_try_hotkey(keycode_t kc, char ch) {
+    if (kc == KEY_F3 || ch == KB_KEY_F3) {
+        desktop_launch_app_id("file-manager");
+        return 1;
+    }
+    if (kc == KEY_F4 || ch == KB_KEY_F4) {
+        desktop_launch_app_id("sysmon");
+        return 1;
+    }
+    if (g_win_mask) {
+        if (ch == 'f' || ch == 'F') {
+            desktop_launch_app_id("file-manager");
+            return 1;
+        }
+        if (ch == 's' || ch == 'S') {
+            desktop_launch_app_id("sysmon");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Listener callbacks run only from the main-loop input_pump().  Translate
  * normalized key events into the desktop's existing shortcut/character queue
  * and invoke global hotkeys here, never from an IRQ producer. */
@@ -935,7 +983,15 @@ static void desktop_input_handler(const input_event_t* event, void* user_data) {
         case INPUT_EVENT_KEY_PRESS: {
             keycode_t kc = event->data.key.keycode;
             char ch = event->data.key.character;
-            if (kc == KEY_F2) {
+            if (kc == KEY_LWIN) g_win_mask |= 1u;
+            else if (kc == KEY_RWIN) g_win_mask |= 2u;
+            if (desktop_try_hotkey(kc, ch)) {
+                g_desktop.needs_redraw = 1;
+                break;
+            }
+            if (kc == KEY_LWIN || kc == KEY_RWIN) {
+                desktop_toggle_launcher();
+            } else if (kc == KEY_F2) {
                 g_theme_cycle_pending = 1;
             } else if (kc == KEY_F5 || ch == KB_KEY_F5) {
                 g_demo_pending = 1;
@@ -949,16 +1005,54 @@ static void desktop_input_handler(const input_event_t* event, void* user_data) {
             g_desktop.needs_redraw = 1;
             break;
         }
+        case INPUT_EVENT_KEY_RELEASE: {
+            keycode_t kc = event->data.key.keycode;
+            if (kc == KEY_LWIN) g_win_mask &= (uint8)~1u;
+            else if (kc == KEY_RWIN) g_win_mask &= (uint8)~2u;
+            break;
+        }
         default:
             break;
     }
 }
 
 static void desktop_handle_key_impl(char key) {
+    if (key == KB_KEY_F3) {
+        desktop_launch_app_id("file-manager");
+        return;
+    }
+    if (key == KB_KEY_F4) {
+        desktop_launch_app_id("sysmon");
+        return;
+    }
     if (g_desktop.start_menu_open) {
         if (key == 27) {
             g_desktop.start_menu_open = 0;
+            g_native.menu_dirty = 1;
             desktop_mark_taskbar_start_dirty();
+            return;
+        }
+        uint32 apps = app_count();
+        if (apps > APP_MAX) apps = APP_MAX;
+        if ((key == KB_KEY_UP || key == KB_KEY_DOWN) && apps > 0) {
+            uint32 sel = g_native.menu_selected;
+            if (sel >= apps) sel = 0;
+            if (key == KB_KEY_UP) {
+                sel = (sel + apps - 1u) % apps;
+            } else {
+                sel = (sel + 1u) % apps;
+            }
+            g_native.menu_selected = sel;
+            g_native.menu_dirty = 1;
+            g_desktop.needs_redraw = 1;
+            return;
+        }
+        if (key == '\n' || key == '\r') {
+            if (apps > 0) {
+                uint32 sel = g_native.menu_selected;
+                if (sel >= apps) sel = 0;
+                desktop_launch_app_index(sel);
+            }
             return;
         }
     }
@@ -1783,6 +1877,7 @@ void desktop_init(void) {
     g_pending_key_tail = 0;
     g_theme_cycle_pending = 0;
     g_theme_apply_pending = 0;
+    g_win_mask = 0;
     g_desktop_mode = 0;
 
     g_desktop.mouse_x = input_get_mouse_x();
@@ -1985,6 +2080,14 @@ void desktop_handle_mouse(int x, int y, uint8 buttons) {
 
 void desktop_handle_key(char key) {
     if (!g_desktop_mode || key == 0) return;
+    if (key == KB_KEY_F3) {
+        desktop_launch_app_id("file-manager");
+        return;
+    }
+    if (key == KB_KEY_F4) {
+        desktop_launch_app_id("sysmon");
+        return;
+    }
     if (key == KB_KEY_F2) {
         g_theme_cycle_pending = 1;
         return;

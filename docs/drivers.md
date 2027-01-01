@@ -74,15 +74,32 @@ Boot Protocol keyboards and mice. It is 64-bit clean end to end:
   physical addresses written as low/high dwords; register writes use
   `wr64_reg()`.
 - **Enumeration:** the per-port state machine resets ports, enables slots,
-  addresses devices, fetches/configures descriptors, and prefers the HID Boot
-  Protocol via `SET_PROTOCOL(0)`. If that request fails on a mouse, the driver
-  fetches the HID report descriptor (`GET_DESCRIPTOR` class `0x22`) and parses
-  its X/Y/buttons/wheel bit layout as a report-protocol fallback. Interrupt-IN
-  transfers use the event's actual/residual length instead of a fixed 8 bytes.
-- **Reports:** keyboard reports are translated to set-1 PS/2 scancodes; mouse
-  reports are converted into the shared PS/2 report format and injected into
-  the existing input pipeline. Mouse movement logs raw report bytes and parsed
-  deltas on serial (`[xHCI] mouse raw=<hex> dx=<n> dy=<n>`).
+  addresses devices, and fetches/configures descriptors. HID descriptor and
+  interrupt-IN endpoint selection are scoped to a single HID class-3 interface
+  with keyboard (protocol 1) or mouse (protocol 2) protocol; only subclass 1
+  interfaces are treated as boot-capable. Boot-capable devices get
+  `SET_PROTOCOL(0)` and, when the request succeeds, boot protocol is used. The
+  driver still fetches the mouse HID report descriptor (`GET_DESCRIPTOR` class
+  `0x22`) and parses its Report ID, X/Y/buttons/wheel bit layout so native
+  Report IDs and 12-bit/16-bit coordinate formats remain identifiable even
+  after a successful `SET_PROTOCOL(0)`.
+- **Reports:** keyboard HID usage reports are translated to set-1 PS/2
+  scancodes (including E0-prefixed arrows/navigation/modifier keys); mouse
+  reports are decoded and converted into the shared PS/2 report format and
+  injected into the existing input pipeline. Mouse decoding prefers 8-bit boot
+  format (`[buttons, int8 dx, int8 dy(, wheel)]`) for 3-byte reports and
+  boot-compatible 4-byte reports, uses the parsed descriptor layout for native
+  Report ID, packed 12-bit, and 16-bit little-endian formats, and falls back to
+  length-based heuristics when no descriptor is available. Native 12-bit axes
+  use signed sign-extension (`sign_extend_12`). Interrupt-IN transfers use the
+  event's actual/residual length instead of a fixed 8 bytes. Mouse movement
+  logs raw report bytes and parsed deltas on serial
+  (`[xHCI] mouse raw=<hex> dx=<n> dy=<n>`).
+- **Decoder selftest:** `usb_xhci_selftest()` runs after `usb_xhci_init()` and
+  checks sign extension, boot8, packed12, 16-bit LE, Report ID filtering,
+  boot-priority selection, fallback decoding, and synthetic report-descriptor
+  parsing without touching hardware. It logs `XHCI: decoder selftest PASS`; a
+  failure panics at boot.
 - **Hot-plug:** periodic `usb_poll()` checks port status, handles disconnect
   (tearing down slots and input readiness), and re-enumerates reconnected
   devices. Once USB HID is active, PS/2 ports are disabled; replug restores USB
@@ -92,9 +109,10 @@ Boot Protocol keyboards and mice. It is 64-bit clean end to end:
   on the desktop or boot splash.
 
 **Limitations:** polling only (no xHCI interrupts), HID keyboards/mice using
-boot protocol or the report-descriptor fallback layout, no hubs or non-HID
-classes. QEMU xHCI enumeration, hot-unplug/replug, and a 120 s QEMU soak pass;
-physical B450 USB hotplug sweeps remain manual/deferred.
+boot protocol or parsed native report-descriptor layouts (Report IDs, packed
+12-bit, 16-bit LE) with heuristic fallback, no hubs or non-HID classes. QEMU
+xHCI enumeration, hot-unplug/replug, and a 120 s QEMU soak pass; physical B450
+USB hotplug sweeps remain manual/deferred.
 
 ## 4. Graphics, Framebuffer, and UI
 

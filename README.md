@@ -178,8 +178,10 @@ qemu-system-x86_64 -m 1024 -cdrom autismos.iso -boot d \
 
 The guest renders its desktop at 1280x800 when a 32bpp linear framebuffer is
 available; add `-display gtk,zoom-to-fit=on` for a larger window. Click the
-taskbar start widget to launch File Manager or System/Debug Viewer; `F2` cycles
-themes. The ISO can also be written to a USB drive for real hardware (verify the
+taskbar start widget to launch File Manager or System/Debug Viewer; in the Start
+menu, Up/Down move the selection and Enter launches the selected app; `F3` /
+`Super+F` opens File Manager, `F4` / `Super+S` opens System/Debug Viewer, and
+`F2` cycles themes. The ISO can also be written to a USB drive for real hardware (verify the
 target device first; B450 UEFI tested with Secure Boot off and DD-mode writing).
 
 ### Automated QMP verification

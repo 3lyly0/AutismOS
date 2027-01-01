@@ -351,6 +351,9 @@ void kmain(uint64_t magic, void* boot_info) {
     task_init();
     process_init();
     usb_xhci_init();
+    if (usb_xhci_selftest() != 0) {
+        kernel_panic("xHCI decoder selftest failed");
+    }
 
     /* Draw the boot status screen only after the framebuffer (which may live
      * above 4 GiB on real UEFI firmware) has been identity-mapped uncached and

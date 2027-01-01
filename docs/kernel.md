@@ -303,7 +303,10 @@ panics the kernel.
   widget and app launcher, themed window chrome, software-cursor scene
   attachment, and the main-loop draw/input pump. Opening/closing the Start menu
   invalidates only the Start button and menu bounds, using a clipped taskbar
-  redraw rather than repainting the full taskbar/screen. The legacy VGA path
+  redraw rather than repainting the full taskbar/screen. With the Start menu
+  open, Up/Down move the highlighted selection (wrapping) and Enter launches
+  the selected app. Global shortcuts launch File Manager with `Super+F` or
+  `F3` and System/Debug Viewer with `Super+S` or `F4`. The legacy VGA path
   remains only as a fallback when no linear framebuffer is available.
 - `gfx_display_present_rect()` batches aligned XRGB8888 destination pixels into
   masked 64-bit VRAM stores with scalar head/tail pixels for other alignments

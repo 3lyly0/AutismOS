@@ -10,6 +10,7 @@
  */
 
 void usb_xhci_init(void);
+int usb_xhci_selftest(void);
 void usb_poll(void);
 void usb_draw_status(void);
 const char* usb_get_status_text(void);
